@@ -1,6 +1,6 @@
 """Tables from results/raw. python -m gpcoin.experiments.analyse SPLIT EXP... Units of resampling are seeds; changes are pooled ratios of
 summed cost with paired bootstrap CIs; gap closure = sum(J_N - J_M) / sum(J_N - J_O), only where headroom >= 5 %."""
-import sys, os
+import json, sys, os
 import numpy as np, pandas as pd
 from gpcoin.experiments import harness as H
 from gpcoin.inference import metrics as M
@@ -27,20 +27,41 @@ def row(r):
     return out
 
 
-FAIL = 3.0      # predefined penalty (critic B3): a run that diverged costs max(what it had cost, 3 x nominal of the same seed and condition)
+FAIL = 3.0      # predefined penalty (critic B3): a diverged run costs max(what it had cost, 3 x nominal of the same seed and condition)
 
 
-def table(split, exp):
-    R = H.load(f"{split}_{exp}")
-    if exp in ("e1", "e5"): return pd.DataFrame([{**{k: v for k, v in r["job"].items() if k in ("plant", "seed", "ctx")}, **q} for r in R for q in r["out"]])
-    df = pd.DataFrame([row(r) for r in R])
-    n = df.groupby([k for k in KEYS if k != "cap"] + ["method"]).seed.nunique()
-    if n.nunique() > 1: raise SystemExit(f"{exp}: missing jobs, seeds per cell {n.min()}..{n.max()}\n{n[n < n.max()]}")
+def complete(split, exp, R, seeds):
+    """Every job of the grid must be there for every seed."""
+    from gpcoin.experiments.grid import grid
+    have = {json.dumps(r["job"], sort_keys=True, default=str) for r in R}
+    miss = [j for s in seeds for j in (json.dumps(dict(q, seed=int(s)), sort_keys=True, default=str) for q in grid(exp, split)) if j not in have]
+    if miss: raise SystemExit(f"{split}_{exp}: {len(miss)} grid jobs missing, e.g. {miss[0]}")
+
+
+def penalise(df, cell, cols):
+    """Replace non-finite costs. Works on total, half, return and first-visit costs alike, each against nominal's own value in that cell."""
+    df["diverged"] = ~np.isfinite(df[cols[0]]) & df["has_cost"]
+    for k, g in df.groupby(cell):
+        if not g.diverged.any(): continue
+        for c in cols:
+            ok = g[np.isfinite(g[c]) & ~g.diverged]; nom = ok[ok.method == "nominal"][c]
+            ref = nom.iloc[0] if len(nom) else ok[c].max()
+            if not np.isfinite(ref): raise SystemExit(f"every run diverged in {k}")
+            for i in g.index[g.diverged]: df.loc[i, c] = max(FAIL * ref, df.loc[i, c + "_part"] if c + "_part" in df and np.isfinite(df.loc[i, c + "_part"]) else 0.0)
+    return df
+
+
+def table(split, exp, strict=True):
+    R = H.load(f"{split}_{exp}"); seeds = sorted({r["job"]["seed"] for r in R})
+    if strict: complete(split, exp, R, seeds)
+    if exp in ("e1", "e5"):
+        df = pd.DataFrame([{**{k: v for k, v in r["job"].items() if k in ("plant", "seed", "ctx")}, **q} for r in R for q in r["out"]])
+        df["method"] = df.model; ctrl = sorted(df[(df.model != "nominal") & (df.n >= 0) & np.isfinite(df.J)].n.unique()); df["has_cost"] = (df.n >= 0) & (df.n.isin(ctrl) | df.model.isin(["nominal", "oracle"]))
+        return penalise(df, ["plant", "seed", "ctx"], ["J"])
+    df = pd.DataFrame([row(r) for r in R]); df["has_cost"] = "J" in df
     if "J" in df:
-        base = df[df.method == "nominal"].set_index([k for k in KEYS if k not in ("rule", "cond")] + ["seed"]).J; bad = ~np.isfinite(df.J)
-        for i in df.index[bad]:
-            q = df.loc[i]; pen = FAIL * base.get(tuple(q[k] for k in KEYS if k not in ("rule", "cond")) + (q.seed,), np.nan)
-            for c in ("J", "J_ret", "J_half", "J_first"): df.loc[i, c] = np.nanmax([R[i]["out"]["cost"][np.isfinite(R[i]["out"]["cost"])].sum() if c == "J" else 0, pen if c == "J" else 0.5 * pen])
+        df["J_part"] = [np.nansum(np.where(np.isfinite(r["out"]["cost"]), r["out"]["cost"], 0)) for r in R]
+        df = penalise(df, [k for k in KEYS if k not in ("rule", "cond")] + ["seed"], ["J", "J_ret", "J_half", "J_first"])
     return df
 
 

@@ -6,7 +6,7 @@
  },
  "kernel": "add",
  "window": {
-  "cartpole": 160,
+  "cartpole": 320,
   "msdstrong": 20,
   "pend": 20,
   "twomass": 40,
@@ -32,11 +32,11 @@
   }
  },
  "novelty_threshold": {
-  "cartpole": -3.0,
-  "msdstrong": -3.0,
-  "pend": -3.0,
-  "twomass": -3.0,
-  "msdamb": -3.0,
-  "msdnosep": -3.0
+  "cartpole": 0.0,
+  "msdstrong": 0.0,
+  "pend": 0.0,
+  "twomass": 0.0,
+  "msdamb": 0.0,
+  "msdnosep": 0.0
  }
 }
