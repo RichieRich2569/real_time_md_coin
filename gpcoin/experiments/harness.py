@@ -18,7 +18,7 @@ def commit():
     return r("rev-parse", "--short", "HEAD") + ("+dirty" if r("status", "--porcelain", "-uno", "--", "*.py") else "")
 
 
-def closed_loop(plant, thetas, names, learner, ctrl, ref, seed, T=40, x0=None, observe=True):
+def closed_loop(plant, thetas, names, learner, ctrl, ref, seed, T=40, x0=None, observe=True, noise_of=None):
     """thetas[n], names[n]: true parameters and label of trial n. Returns per-step and per-trial records."""
     prng = np.random.default_rng([seed, 2])
     x = np.zeros(plant.nx) if x0 is None else np.array(x0, float)
@@ -43,7 +43,7 @@ def closed_loop(plant, thetas, names, learner, ctrl, ref, seed, T=40, x0=None, o
             xi = plant.xi(x[None], np.array([u]))[0]; y = plant.residual(x[None], np.array([u]), xn[None])[0]
             # pre-update mixture prediction (scored before the observation is assimilated)
             W = np.array([w for w, *_ in b]); M, V = zip(*[m.predict(xi[None]) for _, m, _ in b])
-            M, V = np.array(M)[:, 0], np.array(V)[:, 0] + noise
+            M, V = np.array(M)[:, 0], np.array(V)[:, 0] + (noise if noise_of is None else np.array([noise_of(m, plant) for _, m, _ in b]))
             ll = np.log(W + 1e-300) - 0.5 * (np.log(2 * np.pi * V) + (y - M) ** 2 / V).sum(1)
             lp[s] = np.logaddexp.reduce(ll); mu = W @ M; var = W @ (V + M ** 2) - mu ** 2
             err[s], z[s] = y - mu, (y - mu) / np.sqrt(var)
@@ -70,10 +70,19 @@ def pack(v):
                 fallback=v["fallback"], failed_at=v["failed_at"], t_ctrl=v["t_ctrl"].astype(np.float32), t_obs=v["t_obs"].astype(np.float32))
 
 
+def stamp():
+    """Hash of everything a result depends on besides its job: code, priors, frozen settings (critic B4)."""
+    h = hashlib.sha1(); C = os.path.join(ROOT, "configs")
+    fs = [os.path.join(ROOT, d, f) for d in ("models", "inference", "envs", "control") for f in sorted(os.listdir(os.path.join(ROOT, d))) if f.endswith(".py")]
+    fs += [os.path.join(ROOT, "experiments", f) for f in ("harness.py", "jobs.py", "known.py")] + [os.path.join(C, f) for f in ("priors.pkl", "frozen.json") if os.path.exists(os.path.join(C, f))]
+    for f in fs: h.update(open(f, "rb").read().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:12]
+
+
 # ---------- resumable runner: one pickle per job ----------
 def job_path(exp, job):
     h = hashlib.sha1(json.dumps(job, sort_keys=True, default=str).encode()).hexdigest()[:12]
-    return os.path.join(RAW, exp, f"{job.get('plant', 'x')}_{job.get('method', 'x')}_s{job.get('seed', 0)}_{h}.pkl")
+    return os.path.join(RAW, exp, f"{job.get('plant', 'x')}_{str(job.get('method', 'x')).replace(':', '-')}_s{job.get('seed', 0)}_{h}.pkl")
 
 
 def _one(a):
@@ -99,8 +108,15 @@ def _low():
 def run_jobs(exp, fn, jobs, workers=3):
     import multiprocessing as mp
     os.makedirs(os.path.join(RAW, exp), exist_ok=True)
-    todo = [j for j in jobs if not os.path.exists(job_path(exp, j))]
-    meta = dict(commit=commit()); t0 = time.time(); bad = 0
+    st = stamp(); todo = []
+    for j in jobs:
+        p = job_path(exp, j)
+        if os.path.exists(p):
+            with open(p, "rb") as f: old = pickle.load(f).get("stamp")
+            if old == st: continue
+            if exp.startswith("heldout"): raise SystemExit(f"{p} was made with configuration {old}, current is {st}: refusing to mix")
+        todo.append(j)
+    meta = dict(commit=commit(), stamp=st); t0 = time.time(); bad = 0
     print(f"{now()} {exp}: {len(todo)} of {len(jobs)} jobs to run, commit {meta['commit']}", flush=True)
     with mp.Pool(workers, initializer=_low) as pool:
         for i, (j, ok, dt) in enumerate(pool.imap_unordered(_one, [(fn, exp, j, meta) for j in todo]), 1):
@@ -115,6 +131,8 @@ def load(exp):
     for f in sorted(os.listdir(d)):
         if f.endswith(".pkl"):
             with open(os.path.join(d, f), "rb") as h: out.append(pickle.load(h))
+    st = {r.get("stamp") for r in out}
+    if len(st) > 1: raise SystemExit(f"{exp}: results from {len(st)} configurations {st}; rerun the stale jobs")
     return out
 
 

@@ -1,0 +1,42 @@
+{
+ "coin": {
+  "gamma": 1.0,
+  "alpha": 2.0,
+  "kappa": 1.0
+ },
+ "kernel": "add",
+ "window": {
+  "cartpole": 160,
+  "msdstrong": 20,
+  "pend": 20,
+  "twomass": 40,
+  "msdamb": 20,
+  "msdnosep": 20
+ },
+ "rls_ff": {
+  "rls": {
+   "cartpole": 0.98,
+   "msdstrong": 0.9,
+   "pend": 0.8,
+   "twomass": 0.8,
+   "msdamb": 0.9,
+   "msdnosep": 0.9
+  },
+  "rlscub": {
+   "cartpole": 0.95,
+   "msdstrong": 0.95,
+   "pend": 0.8,
+   "twomass": 0.8,
+   "msdamb": 0.95,
+   "msdnosep": 0.95
+  }
+ },
+ "novelty_threshold": {
+  "cartpole": -3.0,
+  "msdstrong": -3.0,
+  "pend": -3.0,
+  "twomass": -3.0,
+  "msdamb": -3.0,
+  "msdnosep": -3.0
+ }
+}

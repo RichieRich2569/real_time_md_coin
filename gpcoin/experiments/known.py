@@ -8,7 +8,7 @@ from gpcoin.control.mpc import Controller
 from gpcoin.models import JointRepertoire, IndependentRepertoire, ZeroMemory, make_memory, fit_latent, LatentMemory, rls
 from gpcoin.inference.baselines import SingleMemory
 from gpcoin.experiments import harness as H
-from gpcoin.experiments.jobs import priors
+from gpcoin.experiments.jobs import priors, obs_noise
 
 ZQ = {50: 0.67449, 90: 1.64485, 95: 1.95996}
 
@@ -21,7 +21,7 @@ def feed(mem, d, n0=0, n1=None):
 def score(plant, mem, trajs, h=10):
     """One-step and h-step (open-loop rollout) errors on test trajectories, NLL and interval coverage (noise added once)."""
     X = np.concatenate([t[0] for t in trajs]); U = np.concatenate([t[1] for t in trajs]); Xn = np.concatenate([t[2] for t in trajs])
-    y = plant.residual(X, U, Xn); m, v = mem.predict(plant.xi(X, U)); v = v + plant.noise; z = (y - m) / np.sqrt(v)
+    y = plant.residual(X, U, Xn); m, v = mem.predict(plant.xi(X, U)); v = v + obs_noise(mem, plant); z = (y - m) / np.sqrt(v)
     out = dict(rmse=float(np.sqrt(np.mean((y - m) ** 2))), nll=float(0.5 * np.mean(np.log(2 * np.pi * v) + z ** 2)),
                **{f"cov{k}": float(np.mean(np.abs(z) < q)) for k, q in ZQ.items()})
     S = np.concatenate([np.arange(0, len(t[1]) - h, 5) + i * len(t[1]) for i, t in enumerate(trajs)]); x = X[S].copy()
@@ -33,7 +33,7 @@ def score(plant, mem, trajs, h=10):
 
 def control(plant, mem, ctx, seed, rule="map", trials=3, T=40):
     C = Controller(plant, rule, seed); ref = plant.reference("mix", trials * T, np.random.default_rng([seed, 5]))
-    r = H.closed_loop(plant, [plant.theta(ctx)] * trials, [ctx] * trials, SingleMemory(lambda: mem, learn=False), C, ref, seed, T, observe=False)
+    r = H.closed_loop(plant, [plant.theta(ctx)] * trials, [ctx] * trials, SingleMemory(lambda: mem, learn=False), C, ref, seed, T, observe=False, noise_of=obs_noise)
     return r["J"], r["failed_at"]
 
 
@@ -47,7 +47,7 @@ def run_e1(j):
         JN, fN = control(plant, z, c, s, "nominal"); JO, fO = control(plant, z, c, s, "true")
         rows += [dict(ctx=c, model="nominal", n=0, J=JN, fail=fN, **score(plant, z, test)), dict(ctx=c, model="oracle", n=0, J=JO, fail=fO)]
         for k in ("lin", "rbf", "add", "cubic"):
-            mem = rls(P["lin"], 1.0, 3) if k == "cubic" else make_memory(P[k]); n0 = 0
+            mem = rls(P["cub"], 1.0, 3, P["cub_v"]) if k == "cubic" else make_memory(P[k]); n0 = 0
             for n in j["ns"]:
                 feed(mem, d, n0, n); n0 = n
                 J, f = control(plant, mem, c, s) if n in j["ctrl"] else (np.nan, -1)
@@ -57,7 +57,7 @@ def run_e1(j):
 
 def run_e5(j):
     """Background: 4 development contexts x 64 labelled transitions. New: one held-out context (or a development one left out).
-    ind = fresh independent GP; body = one shared function; bh = joint body+head; lat = shared function of a latent embedding (frozen
+    ind = fresh independent GP; body = pooled: one function for all contexts, main GP prior; bh = joint body+head; lat = shared function of a latent embedding (frozen
     function, embedding posterior integrated); ind_near = independent GP, but the best-fitting old memory continues (no new memory)."""
     plant = PLANTS[j["plant"]]; s = j["seed"]; P = priors(plant); new = j["ctx"]; rows = []
     bg = [c for c in plant.dev if c != new]
@@ -66,7 +66,7 @@ def run_e5(j):
     tst = lambda c, k: [t for t in (excite(plant, c, 40, np.random.default_rng([s, k, 22, i])) for i in range(6))
                         if np.all(np.isfinite(t[2])) and not np.any(np.abs(t[2]) > plant.P.xlim)]
     Tn = tst(new, 99); Tb = [tst(c, i) for i, c in enumerate(bg)]
-    K = len(bg); reps = dict(ind=IndependentRepertoire(P["add"], 512), body=JointRepertoire(P["bh"].replace(kH=None), 1024),
+    K = len(bg); reps = dict(ind=IndependentRepertoire(P["add"], 512), body=JointRepertoire(P["add"], 1024),
                              bh=JointRepertoire(P["bh"], 1024))
     for r in reps:
         for i in range(K):

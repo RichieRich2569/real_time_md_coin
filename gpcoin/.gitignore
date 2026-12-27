@@ -1,4 +1,2 @@
-.venv/
 results/raw/
 logs/
-__pycache__/

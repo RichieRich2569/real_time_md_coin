@@ -3,7 +3,7 @@
 Frozen 2026-12-27T10:07:10Z, before any learner result was looked at. Choices used only the ORACLE and NOMINAL controllers on
 development contexts. The held-out and novelty tables below were computed after the freeze and changed nothing.
 Regenerate: `python -m gpcoin.envs.audit [plant ...] [--heldout | --novelty | --ambiguity]`.
-sha256: `envs/plants.py` bebbd409c27ff7c1, `control/mpc.py` edae82bc8573d8a3 (three misleading context labels were renamed after the freeze; no number changed).
+sha256: `envs/plants.py` d7e15cee87077c83, `control/mpc.py` edae82bc8573d8a3 (changed after the freeze at 10:07Z, see Changes).
 
 ## Common
 dt 0.05 s, RK4 with zero-order hold (substeps below), trial T = 40 steps. States are positions then velocities. The nominal model is the same RK4 map at
@@ -76,7 +76,7 @@ here do not reset the state. `msdamb` / `msdnosep` = ambiguity cases.
 | fric,g1.5 | 0, 0, 0, 1, 1.5, 1, 0 | dev |
 | hard+ | 4.8, 0, 0, 0, 1, 1, 0 | novelty dev: Anear |
 | hard+fric | 4, 0, 0, 0.6, 1, 1, 0 | novelty dev: Arel |
-| soft,gs- | -0.5, -0.5, 0, 0, 1, 1, -1.2 | novelty dev: D |
+| soft,m0.6,g1.5 | 0, -0.4, 0, 0, 1.5, 0.6, 0 | novelty dev: D |
 | hard,gs | 2.5, 0, 0, 0, 1, 1, 2 | held-out; novelty heldout: A |
 | gs- | 0, 0, 0, 0, 1, 1, -1.5 | held-out; novelty heldout: D |
 | m2=2 | 0, 0, 0.5, 0, 1, 2, 0 | held-out |
@@ -239,11 +239,35 @@ Headroom = 1 - J_oracle / J_nominal; 3 seeds x (step, sine, mix), 160 steps from
 | pend | **pooled** |  |  | 53.7 |  |  |  |  |
 | twomass | hard+ | 2.894 | 0.453 | 84.3 | 0.382/0.178 | 0.10/0.00 | 0.00/0.00 | 0 |
 | twomass | hard+fric | 1.023 | 0.467 | 54.4 | 0.242/0.180 | 0.03/0.00 | 0.00/0.00 | 0 |
-| twomass | soft,gs- | 8.302 | 33.467 | -303.1 | 0.851/1.851 | 0.01/0.05 | 1.00/0.56 | 117 |
+| twomass | soft,m0.6,g1.5 | 0.474 | 0.424 | 10.7 | 0.191/0.172 | 0.00/0.00 | 0.00/0.00 | 0 |
 | twomass | hard,gs+ | 1.581 | 0.475 | 69.9 | 0.346/0.180 | 0.02/0.00 | 0.00/0.00 | 0 |
 | twomass | hard,gs,fric | 1.102 | 0.493 | 55.3 | 0.310/0.183 | 0.00/0.00 | 0.00/0.00 | 0 |
-| twomass | **pooled** |  |  | -137.2 |  |  |  |  |
+| twomass | **pooled** |  |  | 67.3 |  |  |  |  |
 | cartpole | m1.7,l1.05 | 0.666 | 0.460 | 31.0 | 0.218/0.168 | 0.00/0.00 | 0.00/0.00 | 0 |
+| cartpole | m1.5,l1.0,fric | 0.625 | 0.468 | 25.1 | 0.213/0.172 | 0.00/0.00 | 0.00/0.00 | 0 |
+| cartpole | l0.3,ks-4,g1.3 | 0.526 | 0.404 | 23.2 | 0.169/0.149 | 0.00/0.00 | 0.00/0.00 | 0 |
+| cartpole | fric3.4,g0.7 | 0.872 | 0.545 | 37.5 | 0.261/0.177 | 0.00/0.01 | 0.00/0.00 | 0 |
+| cartpole | fric3,g0.7,m1 | 0.895 | 0.602 | 32.8 | 0.264/0.188 | 0.00/0.02 | 0.00/0.00 | 0 |
+| cartpole | **pooled** |  |  | 30.9 |  |  |  |  |
+
+### Separation of the novelty contexts
+RMS difference of the noise-free residual from context A, in weak-noise sd per output, on 2000 excitation inputs logged in A (divide by 4 for strong noise):
+
+| plant | split | Anear | Arel | D |
+|---|---|---|---|---|
+| msdstrong | dev | 1.9 | 11.0 | 23.7 |
+| msdstrong | heldout | 2.6 | 15.8 | 46.4 |
+| pend | dev | 2.2 | 2.6 | 31.3 |
+| pend | heldout | 1.5 | 1.6 | 9.6 |
+| twomass | dev | 0.8 | 3.6 | 12.2 |
+| twomass | heldout | 1.4 | 3.6 | 15.7 |
+| cartpole | dev | 2.4 | 9.5 | 39.2 |
+| cartpole | heldout | 2.0 | 8.9 | 32.4 |
+
+## Changes after the freeze (still oracle and nominal only, no learner result seen)
+1. Twomass development novelty context D was `soft,gs-` (a -0.5, s -0.5, gs -1.2). The post-freeze table showed that it is not controllable in this task: the ORACLE failed in 56 % of
+   episodes and nominal in 100 %. It was replaced by `soft,m0.6,g1.5`. Held-out contexts and all other numbers are unchanged.
+2. Two misleading labels were renamed: `-2.5q3` to `-0.6q3-1.5tanh3q` (msdstrong) and `m1.4,g-` to `m0.7,g1.2` (pend). Parameters are unchanged.
 
 ## Ambiguity cases
 msdamb (boost, stall): identical for |u| <= 3; at u_max they differ by 51 weak-noise sd in one step. While tracking a sine, the two oracles' actions differ by 1.5 on average (u_max 6), and
