@@ -1,0 +1,247 @@
+"""GP-COIN: COIN contextual inference with a function (GP) memory per context.
+
+Generative model   beta ~ GEM(gamma);  Pi_j ~ DP(alpha+kappa, (alpha beta + kappa delta_j)/(alpha+kappa));  c_n | c_{n-1} ~ Pi_{c_{n-1}};
+                   g^(j) ~ GP prior;   y_{n,t} = g^(c_n)(xi_{n,t}) + w,  c_n and g fixed within trial n.
+Inference          weighted set of DISTINCT context paths (histories). beta, Pi and every g are integrated out exactly given a path
+                   (hdp.py; sequential GP conditioning), so the only approximation is the finite number of histories.
+Trial start        log prior of (history h, context j) = log W_h + log p(c_n=j | path_h);  j = K_h is a new context.
+Each step          every distinct memory u (keyed by repertoire) has its own clone: l_u = log N(y; mu_u, S_u + W) BEFORE conditioning,
+                   E_u += l_u, then that clone is conditioned on the point. rho_u ~ exp(A_u + E_u), A_u = log prior mass of all (h,j) on u.
+Trial end          exact weights W_h p(j|h) exp(E) for all children; keep n_hist of them by optimal resampling
+                   (Fearnhead & Clifford 2003, as restated in arXiv 1302.3721 sec. 3.1.1: duplicate-free, unbiased) or 'beam' (top n_hist: lower variance, biased to the mode).
+                   Each kept child commits the clone it already conditioned; no evidence is added.
+
+Taken from realtimecoin / COIN: the sticky HDP prior, kappa = alpha rho/(1-rho), appearance-ordered labels with one novel slot,
+fully adapted weighting (p(y|c) p(c) summed over c, contexts sampled after seeing the data).
+Changed: beta is integrated out, not Gibbs-sampled; distinct weighted paths, not systematic resampling plus sampling of c;
+one context per trial of many points; c_1 always counts as one table (COIN floors m_00 at 1).
+Not reproduced: cues, learned retention/drift and bias parameters, state-space memories, label alignment across particles.
+"""
+import time
+import numpy as np
+from .hdp import dish_poly, dish_poly_add, expected_beta
+
+
+def lse(a):
+    m = np.max(a)
+    return m if not np.isfinite(m) else m + np.log(np.sum(np.exp(a - m)))
+
+
+def optimal_resample(logw, n, rng):
+    """Fearnhead & Clifford (2003). Returns (indices, log weights, mass that was put to the lottery); weights sum to 1."""
+    w = np.exp(logw - lse(logw))
+    alive = np.flatnonzero(w > 0)
+    if alive.size <= n:
+        return alive, np.log(w[alive]), 0.0
+    order = alive[np.argsort(-w[alive], kind="stable")]
+    s = w[order]
+    rest = np.cumsum(s[::-1])[::-1]                                  # rest[i] = sum of s[i:]
+    i = next(i for i in range(n) if s[i] * (n - i) <= rest[i])       # largest i weights are kept exactly
+    c = rest[i] / (n - i)
+    cum = np.cumsum(s[i:]) / c
+    u = rng.random() + np.arange(n - i)                              # systematic; every item has s/c <= 1, so no duplicates
+    pick = i + np.minimum(np.searchsorted(cum, u), s.size - i - 1)
+    idx = np.r_[order[:i], order[pick]]
+    lw = np.log(np.r_[s[:i], np.full(n - i, c)])
+    return idx, lw - lse(lw), float(rest[i])
+
+
+class History:
+    """One context path: labels, transition counts N, table polynomials of each context, repertoire, log weight, birth trials."""
+    __slots__ = ("path", "N", "polys", "rep", "logw", "births")
+
+    def __init__(self, path, N, polys, rep, logw, births):
+        self.path, self.N, self.polys, self.rep, self.logw, self.births = path, N, polys, rep, logw, births
+
+
+class GPCOIN:
+    """repertoire: an EMPTY repertoire (independent or joint; immutable, so it is shared).
+
+    transition, the context prior in ablation steps (rho = kappa/(alpha+kappa)); beta is integrated out exactly in all of them:
+      'none'    c_n ~ beta iid, i.e. DP mixture, CRP(gamma)
+      'sticky'  c_n ~ rho delta_{c_{n-1}} + (1-rho) beta: stay with FIXED probability, others by global frequency, no successor learning
+      'hdp'     full model; 'sticky' is its limit alpha, kappa -> inf at fixed rho, and 'none' the same limit with kappa=0.
+                It learns successor preferences AND the persistence of each context, so hdp-sticky measures both together.
+      'count'   Xu et al. 2020 Eq. 3: N_{c,j} + kappa d_{cj}, new = gamma; no shared beta (see baselines.XuDPGP)
+    birth=False, K=k: k exchangeable contexts, beta uniform, rows ~ Dir(alpha/k + kappa delta_j); 'new' is then an unused one of the k
+    assignment 'particle' | 'hard' (n_hist=1, greedy MAP);  resample 'optimal' | 'beam'
+    retain=False: only the current memory survives; any switch goes to a fresh one (max_contexts then does not apply)
+    tau: likelihood power on the context evidence only (ablation).  max_open: optional cap on memories evaluated per step.
+    prune: within a trial a memory whose posterior mass falls below this is dropped (never 'new'); the mass is reported.
+    """
+    privileged = False
+
+    def __init__(self, repertoire, gamma=1.0, alpha=2.0, kappa=1.0, n_hist=16, max_contexts=12, seed=0, transition="hdp",
+                 birth=True, K=None, assignment="particle", resample="optimal", tau=1.0, retain=True, prune=1e-9, max_open=None):
+        self.gamma, self.alpha, self.kappa = gamma, alpha, kappa
+        self.transition, self.birth, self.retain, self.tau = transition, birth, retain, tau
+        self.n_hist = 1 if assignment == "hard" else n_hist
+        self.beam = resample == "beam" or assignment == "hard"
+        self.cap = K if not birth else max_contexts
+        self.prune, self.max_open = prune, max_open
+        self.rng = np.random.default_rng(seed)
+        self.hist = [History((), np.zeros((0, 0)), (), repertoire, 0.0, ())]
+        self.trial = -1                       # index of the current (last begun) trial
+        self.log = []                         # one record per trial, read by metrics.py
+        self.cap_hits = self.failures = self.steps = 0
+        self.t_observe, self.t_boundary = 0.0, 0.0
+        self.mems, self.tags, self.E, self.A = [], [], np.zeros(0), np.zeros(0)
+
+    # ---- context prior -------------------------------------------------------------------------------------------------
+    def next_context(self, h):
+        """p(c_n = 0..K_h | path), last entry = new context, before the cap is applied."""
+        K = len(h.births)
+        if K == 0:
+            return np.ones(1)
+        a, k, g = self.alpha, self.kappa, self.gamma
+        if self.transition == "none":
+            nj = np.bincount(h.path, minlength=K).astype(float)
+            p = np.r_[nj, g] if self.birth else np.r_[nj + a / self.cap, a * (self.cap - K) / self.cap]
+        elif self.transition == "count":
+            p = np.r_[h.N[h.path[-1]], g]
+            p[h.path[-1]] += k
+        else:
+            if self.birth:
+                b, tail = expected_beta(h.polys, g)
+            else:
+                b, tail = np.full(K, 1 / self.cap), (self.cap - K) / self.cap
+            c = h.path[-1]
+            p = a * np.r_[b, tail]
+            if self.transition == "hdp": p[:K] += h.N[c]
+            p[c] += k
+        p = p / p.sum()
+        if not self.retain:
+            c = h.path[-1]; stay = p[c]
+            p[:] = 0.0; p[c] = stay; p[-1] = 1 - stay
+        return p
+
+    # ---- Learner interface ---------------------------------------------------------------------------------------------
+    def begin_trial(self, true_ctx=None):
+        t0 = time.perf_counter()
+        self.trial += 1
+        keys, self.mems, self.tags, src = {}, [], [], []
+        self.child, tail_lost, prior_rows = [], 0.0, []               # child = (history index, j, memory index, log prior)
+        W = np.array([h.logw for h in self.hist])
+        for i, h in enumerate(self.hist):
+            p = self.next_context(h)
+            K = len(h.births)
+            prior_rows.append(p.copy())
+            if self.retain and K >= self.cap:                         # truncation: the tail is removed and renormalised
+                if self.birth:
+                    tail_lost += np.exp(h.logw) * p[-1]
+                p[-1] = 0.0
+                p /= p.sum()
+            for j in np.flatnonzero(p > 0):
+                key = h.rep.key(j)
+                u = keys.setdefault(key, len(keys))
+                if u == len(src):
+                    src.append((h.rep, j)); self.tags.append("new" if j == K else "b%d" % h.births[j])
+                self.child.append((i, int(j), u, h.logw + np.log(p[j])))
+        self.cap_hits += tail_lost > 0
+        self.cu = np.array([c[2] for c in self.child])
+        self.clp = np.array([c[3] for c in self.child])
+        U = len(src)
+        self.A = np.array([lse(self.clp[self.cu == u]) for u in range(U)])
+        self.E, self.logev, self.pruned_mass = np.zeros(U), 0.0, 0.0
+        self.live = np.ones(U, bool)
+        self.is_new = np.array([t == "new" for t in self.tags])
+        if self.max_open is not None and U > self.max_open:
+            rank = np.argsort(-(self.A + 1e9 * self.is_new), kind="stable")
+            self._drop(rank[self.max_open:])
+        self._drop(np.flatnonzero((self._rho() < self.prune) & ~self.is_new))
+        self.mems = [r.candidate(j, self.trial) if self.live[u] else None for u, (r, j) in enumerate(src)]
+        self.rho = self._rho()
+        self.log.append(dict(W=np.exp(W), paths=[h.path for h in self.hist], prior=prior_rows, child=[c[:3] for c in self.child],
+                             lp=self.clp, E=[self.E.copy()], tail_lost=float(tail_lost), n_open=int(self.live.sum())))
+        self.t_boundary += time.perf_counter() - t0
+
+    def _rho(self):
+        a = np.where(self.live, self.A + self.tau * self.E, -np.inf)
+        return np.exp(a - lse(a))
+
+    def _drop(self, us):
+        if len(us):
+            self.pruned_mass += float(self._rho()[us].sum())
+            self.live[us] = False
+            for u in us:
+                if self.mems: self.mems[u] = None
+
+    def belief(self):
+        us = np.flatnonzero(self.live)
+        us = us[np.argsort(-self.rho[us], kind="stable")]
+        return [(float(self.rho[u]), self.mems[u], self.tags[u]) for u in us]
+
+    def observe(self, xi, y):
+        t0 = time.perf_counter()
+        l = np.full(self.E.size, -np.inf)
+        for u in np.flatnonzero(self.live):
+            l[u] = self.mems[u].update(xi, y)                         # pre-update density, then conditions this clone only
+        bad = self.live & ~np.isfinite(l)
+        if bad.any():
+            self.failures += int(bad.sum()); l[bad] = -1e6
+        with np.errstate(divide="ignore"):
+            self.logev += lse(np.log(self.rho) + l)                   # log p(y_t | everything before)
+        self.E[self.live] += l[self.live]
+        self.rho = self._rho()
+        weak = (self.rho < self.prune) & self.live & ~self.is_new
+        if weak.any():
+            self._drop(np.flatnonzero(weak)); self.rho = self._rho()
+        self.log[-1]["E"].append(np.where(self.live, self.E, -np.inf))
+        self.steps += 1
+        self.t_observe += time.perf_counter() - t0
+
+    def end_trial(self):
+        t0 = time.perf_counter()
+        E = np.where(self.live, self.tau * self.E, -np.inf)
+        lw = self.clp + E[self.cu]
+        post = np.exp(lw - lse(lw))
+        if self.beam:
+            idx = np.argsort(-lw, kind="stable")[:self.n_hist]
+            idx = idx[np.isfinite(lw[idx])]
+            new_lw, lottery = lw[idx] - lse(lw[idx]), float(1 - post[idx].sum())
+        else:
+            idx, new_lw, lottery = optimal_resample(lw, self.n_hist, self.rng)
+        self.hist = [self._extend(self.hist[self.child[c][0]], self.child[c][1], self.mems[self.child[c][2]], w)
+                     for c, w in zip(idx, new_lw)]
+        self.log[-1].update(post=post, logev=self.logev, lottery=lottery, pruned=self.pruned_mass,
+                            W_end=np.exp(new_lw), paths_end=[h.path for h in self.hist])
+        self.t_boundary += time.perf_counter() - t0
+
+    def _extend(self, h, j, mem, logw):
+        K = len(h.births)
+        new = j == K
+        N = np.zeros((K + new, K + new)); N[:K, :K] = h.N
+        polys = h.polys + (dish_poly(K == 0),) if new else h.polys
+        if K:
+            c = h.path[-1]
+            shift = self.kappa * (c == j) + (N[c, j] if self.transition == "hdp" else 0.0)      # sticky: factor alpha beta + kappa d
+            polys = tuple(dish_poly_add(p, self.alpha, shift) if k == j else p for k, p in enumerate(polys))
+            N[c, j] += 1
+        return History(h.path + (j,), N, polys, h.rep.commit(j, mem, self.trial), logw, h.births + (self.trial,) * new)
+
+    # ---- reports -------------------------------------------------------------------------------------------------------
+    def diag(self):
+        """K_post is over completed trials; map_tag/novel_mass are the current belief."""
+        W = np.exp([h.logw for h in self.hist])
+        Kpost = {}
+        for w, h in zip(W, self.hist):
+            Kpost[len(h.births)] = Kpost.get(len(h.births), 0.0) + float(w)
+        best = self.hist[int(np.argmax(W))]
+        u = int(np.argmax(self.rho)) if self.E.size else None
+        return dict(K_post=dict(sorted(Kpost.items())), K_mean=float(sum(k * v for k, v in Kpost.items())), map_path=best.path,
+                    map_label=best.path[-1] if best.path else None, map_tag=None if u is None else self.tags[u],
+                    novel_mass=float(self.rho[self.is_new].sum()) if self.E.size else 1.0, ess=float(1 / np.sum(W**2)),
+                    n_hist=len(self.hist), n_open=int(self.live.sum()) if self.E.size else 0, transition=self.transition_matrix(best),
+                    log_evidence=self.logev if self.log else 0.0, cap_hits=int(self.cap_hits),
+                    tail_lost=[r["tail_lost"] for r in self.log], pruned_mass=[r.get("pruned", 0.0) for r in self.log],
+                    lottery_mass=[r.get("lottery", 0.0) for r in self.log], failures=self.failures,
+                    ms_per_observe=1e3 * self.t_observe / max(self.steps, 1),
+                    ms_per_boundary=1e3 * self.t_boundary / max(self.trial + 1, 1))
+
+    def transition_matrix(self, h=None):
+        """Posterior-mean transition matrix (K, K+1) of one history (default MAP); last column = new context."""
+        h = h or max(self.hist, key=lambda x: x.logw)
+        rows = []
+        for j in range(len(h.births)):
+            rows.append(self.next_context(History(h.path[:-1] + (j,), h.N, h.polys, h.rep, 0.0, h.births)))
+        return np.array(rows)

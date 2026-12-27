@@ -1,0 +1,4 @@
+# DECISIONS — GP–COIN study (main agent log, UTC)
+
+- **2026-12-27T09:40:31Z** **Location.** Richard asked for GP–COIN as a workspace of the RealTimeCOIN repo. Built in a git worktree `workspaces/gp-coin`, new branch `gp-coin` from `python-translation` 6dad9bb. Local only: the GitHub repo is public. Prior study (Timescales repo, ae00262) is read-only.
+- **2026-12-27T09:40:31Z** **Low-power scope (before any run).** "Low power" read as light PC load: at most 4 worker processes in total, 1 BLAS thread, below-normal priority, no GPU. Reduced staged grid instead of the full one. Specialists share one checkout with disjoint folders and do not commit (not one worktree each); main agent commits. Controller and environment roles are merged into one agent; experiment role is the main agent; critic is separate and read-only.
