@@ -4,7 +4,7 @@ Python: `gpcoin/.venv/Scripts/python.exe`, run from the workspace root `F:/Proje
 (package import `from gpcoin.models import ...`). numpy/scipy/numba only in library code; no torch. Style: short plain functions,
 a header docstring naming equations/source papers, few helpers, no input-validation boilerplate.
 
-LOW POWER: other experiments of Richard's are running. BLAS threads = 1 (`import gpcoin` sets the env vars, import it first), numba
+LOW POWER: other experiments are running on the same machine. BLAS threads = 1 (`import gpcoin` sets the env vars, import it first), numba
 single-threaded (no parallel=True), at most 2 processes per agent, below-normal priority. No GPU. A test or check should
 take about a minute or less; split long suites by file and run them side by side (2 at a time) rather than dropping any.
 
