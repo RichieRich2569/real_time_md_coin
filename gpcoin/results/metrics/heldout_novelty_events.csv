@@ -1,0 +1,21 @@
+plant,event,count,n
+cartpole,Near variant A′ stored with A,0,10
+cartpole,Added friction R stored apart,10,10
+cartpole,Opposite dynamics D stored apart,10,10
+cartpole,First return to A recalls A,10,10
+cartpole,Last return to A recalls A,10,10
+twomass,Near variant A′ stored with A,9,10
+twomass,Added friction R stored apart,10,10
+twomass,Opposite dynamics D stored apart,10,10
+twomass,First return to A recalls A,10,10
+twomass,Last return to A recalls A,10,10
+msdstrong,Near variant A′ stored with A,0,10
+msdstrong,Added friction R stored apart,10,10
+msdstrong,Opposite dynamics D stored apart,10,10
+msdstrong,First return to A recalls A,10,10
+msdstrong,Last return to A recalls A,10,10
+pend,Near variant A′ stored with A,0,10
+pend,Added friction R stored apart,10,10
+pend,Opposite dynamics D stored apart,10,10
+pend,First return to A recalls A,10,10
+pend,Last return to A recalls A,10,10

@@ -1,0 +1,20 @@
+{
+ "rules": {
+  "P1": "INCONCLUSIVE",
+  "P2": "INCONCLUSIVE",
+  "P3": "INCONCLUSIVE",
+  "P4": "SUPPORTED",
+  "P5": "NOT SUPPORTED",
+  "S1": "INCONCLUSIVE",
+  "S1b": "SUPPORTED",
+  "S2": "INCONCLUSIVE",
+  "S3": "NOT SUPPORTED",
+  "S4": "INCONCLUSIVE"
+ },
+ "ari": {
+  "cartpole": 0.8261548355643603,
+  "msdstrong": 1.0,
+  "pend": 1.0,
+  "twomass": 0.7763585098675309
+ }
+}
