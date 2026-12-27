@@ -126,11 +126,12 @@ class XuDPGP(GPCOIN):
     Changed: one assignment per TRIAL from exact sequential evidence (theirs: per time step, one likelihood term), so it knows trial
              boundaries like every method here; burn-in = one trial; kernel fixed and shared (theirs: hyperparameters by gradient
              steps, new experts initialised from a global GP); no pruning of short experts (a trial cannot be interrupted), no distillation.
-    Defaults alpha=0.1, beta=1, merge_kl=20 are their CartPole values (Table S2). merge_kl=None switches the merge off."""
+    Defaults alpha=0.1, beta=1, merge_kl=20 are their CartPole values (Table S2). merge_kl=None switches the merge off.
+    unseen > 0 (OUR repair, not theirs) adds a pseudo-count to every known context, so a comparison is not won by the zero alone: report both."""
 
-    def __init__(self, repertoire, alpha=0.1, beta=1.0, merge_kl=20.0, **kw):
+    def __init__(self, repertoire, alpha=0.1, beta=1.0, merge_kl=20.0, unseen=0.0, **kw):
         super().__init__(repertoire, gamma=alpha, kappa=beta, transition="count", assignment="hard", **kw)
-        self.merge_kl, self.merges = merge_kl, 0
+        self.merge_kl, self.merges, self.unseen = merge_kl, 0, unseen
 
     def begin_trial(self, true_ctx=None):
         super().begin_trial()

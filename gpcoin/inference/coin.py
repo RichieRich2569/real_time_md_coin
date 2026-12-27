@@ -66,10 +66,13 @@ class GPCOIN:
     birth=False, K=k: k exchangeable contexts, beta uniform, rows ~ Dir(alpha/k + kappa delta_j); 'new' is then an unused one of the k
     assignment 'particle' | 'hard' (n_hist=1, greedy MAP);  resample 'optimal' | 'beam'
     retain=False: only the current memory survives; any switch goes to a fresh one (max_contexts then does not apply)
-    tau: likelihood power on the context evidence only (ablation).  max_open: optional cap on memories evaluated per step.
+    tau: likelihood power on the context evidence only (ablation).  max_open: at most this many memories are evaluated in a trial, by leaving out the lightest histories (biased);
+    their mass is in diag()["pruned_mass"]. Default: no cap; reduce n_hist first.
+    JOINT repertoires share almost no keys between histories, so their cost grows as n_hist * K: use n_hist = 2 to 4.
     prune: within a trial a memory whose posterior mass falls below this is dropped (never 'new'); the mass is reported.
     """
     privileged = False
+    unseen = 0.0             # 'count' only: pseudo-count of each known context
 
     def __init__(self, repertoire, gamma=1.0, alpha=2.0, kappa=1.0, n_hist=16, max_contexts=12, seed=0, transition="hdp",
                  birth=True, K=None, assignment="particle", resample="optimal", tau=1.0, retain=True, prune=1e-9, max_open=None):
@@ -98,7 +101,7 @@ class GPCOIN:
             nj = np.bincount(h.path, minlength=K).astype(float)
             p = np.r_[nj, g] if self.birth else np.r_[nj + a / self.cap, a * (self.cap - K) / self.cap]
         elif self.transition == "count":
-            p = np.r_[h.N[h.path[-1]], g]
+            p = np.r_[h.N[h.path[-1]] + self.unseen, g]
             p[h.path[-1]] += k
         else:
             if self.birth:
@@ -141,19 +144,29 @@ class GPCOIN:
         self.cu = np.array([c[2] for c in self.child])
         self.clp = np.array([c[3] for c in self.child])
         U = len(src)
+        dropped = self._drop_histories(W) if self.max_open is not None and U > self.max_open else 0.0
         self.A = np.array([lse(self.clp[self.cu == u]) for u in range(U)])
-        self.E, self.logev, self.pruned_mass = np.zeros(U), 0.0, 0.0
-        self.live = np.ones(U, bool)
+        self.E, self.logev, self.pruned_mass = np.zeros(U), 0.0, dropped
+        self.live = np.isfinite(self.A)
         self.is_new = np.array([t == "new" for t in self.tags])
-        if self.max_open is not None and U > self.max_open:
-            rank = np.argsort(-(self.A + 1e9 * self.is_new), kind="stable")
-            self._drop(rank[self.max_open:])
         self._drop(np.flatnonzero((self._rho() < self.prune) & ~self.is_new))
         self.mems = [r.candidate(j, self.trial) if self.live[u] else None for u, (r, j) in enumerate(src)]
         self.rho = self._rho()
         self.log.append(dict(W=np.exp(W), paths=[h.path for h in self.hist], prior=prior_rows, child=[c[:3] for c in self.child],
                              lp=self.clp, E=[self.E.copy()], tail_lost=float(tail_lost), n_open=int(self.live.sum())))
         self.t_boundary += time.perf_counter() - t0
+
+    def _drop_histories(self, W):
+        """Keep the heaviest histories whose contexts together need <= max_open memories (the first one always). Whole histories go,
+        never single contexts: a history without one of its known contexts would favour 'new' and invent births."""
+        hi, keep, open_ = np.array([c[0] for c in self.child]), np.zeros(len(W), bool), set()
+        for i in np.argsort(-W, kind="stable"):
+            need = open_ | set(self.cu[hi == i].tolist())
+            if not open_ or len(need) <= self.max_open:
+                keep[i], open_ = True, need
+        w = np.exp(W - lse(W)); left = w[keep].sum()
+        self.clp = np.where(keep[hi], self.clp - np.log(left), -np.inf)
+        return float(1 - left)
 
     def _rho(self):
         a = np.where(self.live, self.A + self.tau * self.E, -np.inf)

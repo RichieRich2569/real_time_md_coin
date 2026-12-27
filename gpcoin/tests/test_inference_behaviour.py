@@ -32,7 +32,7 @@ def test_linear_kernel_is_bayesian_linear_regression():
 
 @pytest.mark.parametrize("transition", ["hdp", "sticky", "none"])
 def test_weights_normalise_and_novel_mass_conserved(transition):
-    L = GPCOIN(make_rep(), n_hist=8, prune=0, transition=transition)
+    L = GPCOIN(make_rep(), n_hist=8, prune=0, max_open=None, transition=transition)
     for X, Y in make_trials(FS, "ABACBA", 6, rng0()):
         prior_new = sum(np.exp(h.logw) * L.next_context(h)[-1] for h in L.hist)
         L.begin_trial(); b = L.belief(); new = [w for w, _, t in b if t == "new"]
@@ -101,3 +101,14 @@ def test_learned_transitions():
     truth = "ABC" * 7; tr = make_trials(FS, truth, 10, rng0())
     s = {t: M.transition_log_score(run(GPCOIN(make_rep(), transition=t), tr).log, truth) for t in ("hdp", "sticky", "none")}
     assert s["hdp"] > max(s["sticky"], s["none"]) + .3
+
+
+def test_max_open_drops_whole_histories():
+    nz = np.array([.3]); L = GPCOIN(make_rep(noise=nz), n_hist=16, max_open=6)
+    for X, Y in make_trials(FS, "ABACBCAB", 3, rng0(), nz):
+        L.begin_trial(); kept = {}
+        for (i, j, u), lp in zip(L.log[-1]["child"], L.clp): kept.setdefault(i, []).append(np.isfinite(lp))
+        assert all(all(k) or not any(k) for k in kept.values()) and abs(np.exp(L.clp).sum() - 1) < 1e-10 and L.live.sum() <= 6
+        for x, y in zip(X, Y): L.observe(x, y)
+        L.end_trial()
+    assert max(L.diag()["pruned_mass"]) > 0

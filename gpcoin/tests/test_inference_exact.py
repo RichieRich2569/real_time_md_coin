@@ -90,7 +90,7 @@ def tiny(seed, T=3, noise=0.3):
 def test_online_equals_exact_when_all_histories_kept(seed):
     trials, noise = tiny(seed)
     ex = exact_posterior(trials, rbf(), noise, **H); lp = exact_log_predictive(trials, rbf(), noise, **H)
-    e = compare(run(GPCOIN(make_rep(noise=noise), n_hist=203, prune=0, **H), trials), ex, lp)
+    e = compare(run(GPCOIN(make_rep(noise=noise), n_hist=203, prune=0, max_open=None, **H), trials), ex, lp)
     assert max(e.values()) < 1e-8
 
 
@@ -102,7 +102,7 @@ def error_table(ns=(1, 2, 4, 8, 16, 32, 64), datasets=6, reps=6, noise=0.3):
         for n in ns:
             for scheme in ("optimal", "beam"):
                 for r in range(reps if scheme == "optimal" else 1):
-                    L = run(GPCOIN(make_rep(noise=nz), n_hist=n, seed=r, resample=scheme, **H), trials)
+                    L = run(GPCOIN(make_rep(noise=nz), n_hist=n, seed=r, resample=scheme, max_open=None, **H), trials)
                     rows.setdefault((scheme, n), []).append(list(compare(L, ex, lp).values()))
     return {k: np.mean(v, 0) for k, v in rows.items()}
 

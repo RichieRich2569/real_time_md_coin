@@ -5,7 +5,8 @@ State x = [positions, velocities], nx = 2 p. True model x' = f(x, u; theta); nom
     y = (v' - v'_nom) / Y_SCALE on the p velocity channels;  step_model: v' = v'_nom + Ys y, q' = q'_nom + Ys y dt/2.
 Plants (kind): msdstrong and pend follow the prior study gpcc/plant.py (anchors: strongly nonlinear / near-linear control);
 twomass = two masses, nonlinear coupling, force on mass 1, position of mass 2 tracked; cartpole = cart with a HANGING pole and payload
-(crane), payload position tracked; msdamb / msdnosep = ambiguity cases (one-sided wall or cliff beyond q0).
+(crane), payload position tracked; msdamb / msdnosep = ambiguity cases: the actuator boosts or stalls beyond
+|u| = u0 and is identical below; msdnosep bounds the input at u0, so no admissible action separates the contexts.
 Process noise acts on velocities only. Every number here is frozen; see FROZEN.md for how it was chosen (oracle and nominal only).
 """
 import math
@@ -14,19 +15,19 @@ import numpy as np
 from numba import njit
 
 MSD, PEND, TWOMASS, CART = 0, 1, 2, 3
-# everything the numba kernels need; Q = (Qz, Qzd, R, Qf, z_safe, Q_safe), qx = extra diagonal state cost, C = tracked combination of positions
+# everything the numba kernels need; Q = (Qz, Qzd, R, Qf), qx = extra diagonal state cost, C = tracked combination of positions
 Par = namedtuple("Par", "kind sub dt lin A B thn xs us ys C qx Q u_max xlim")
 
 
 @njit(cache=True)
 def deriv(kind, x, u, th, dx):
-    if kind == MSD:      # th = [q^3, 1.5tanh3q, .5v|v|, 1.2tanh5v, sin2q, u] coefficients (gpcc), wall stiffness, wall position
+    if kind == MSD:      # th = [q^3, 1.5tanh3q, .5v|v|, 1.2tanh5v, sin2q, u] coefficients (gpcc), extra actuator slope beyond |u| > u0, u0
         q, v = x[0], x[1]
         F = th[0] * q ** 3 + th[2] * 0.5 * v * abs(v) + th[5] * u
         if th[1] != 0: F += th[1] * 1.5 * math.tanh(3 * q)
         if th[3] != 0: F += th[3] * 1.2 * math.tanh(5 * v)
         if th[4] != 0: F += th[4] * math.sin(2 * q)
-        if q > th[7]: F += th[6] * (q - th[7])
+        if abs(u) > th[7]: F -= th[6] * (u - th[7] if u > 0 else u + th[7])
         dx[0] = v; dx[1] = u - q - 0.3 * v - F
     elif kind == PEND:   # th = [m, friction mu, torsional spring, actuator gain, linearised?]
         q, v = x[0], x[1]
@@ -111,23 +112,21 @@ def stage_nb(P, X, U, r, rd, w, J):   # J += w * stage cost of state X reached w
         for j in range(p):
             z += P.C[j] * X[i, j]; zd += P.C[j] * X[i, p + j]
         for j in range(2 * p): c += P.qx[j] * X[i, j] ** 2
-        over = max(abs(z) - Q[4], 0.0)
-        J[i] += w * (c + Q[0] * (z - r) ** 2 + Q[1] * (zd - rd) ** 2 + Q[2] * U[i] ** 2 + Q[5] * over * over)
+        J[i] += w * (c + Q[0] * (z - r) ** 2 + Q[1] * (zd - rd) ** 2 + Q[2] * U[i] ** 2)
 
 
 class Plant:
     """One physical family. contexts: name -> theta; dev / heldout: disjoint splits; novelty[split] = {A, Anear, Arel, D}."""
 
     def __init__(s, name, kind, thn, contexts, dev, heldout, novelty, xs, ys, C, Q, qx, u_max, H, xlim, r_max, noise_sd,
-                 pd, sub=2, lin=True, desc=None, z_safe=np.inf):
+                 pd, sub=2, lin=True, desc=None, u_scale=None):
         s.name, s.kind, s.contexts, s.dev, s.heldout, s.novelty = name, kind, contexts, dev, heldout, novelty
         s.dt, s.u_max, s.H, s.nu, s.r_max, s.pd, s.desc = 0.05, float(u_max), H, 1, r_max, np.array(pd, float), desc or {}
         s.nx = len(xs); s.p = s.nx // 2; s.d = s.nx + 1
-        s.theta_nom = np.array(thn, float); s.z_safe = z_safe
+        s.theta_nom = np.array(thn, float)
         s.noise_sd = np.array(noise_sd, float); s.noise = s.noise_sd ** 2       # normalised residual units
         f = lambda a: np.array(a, float)
-        Qv = f([*Q, z_safe, 0.0 if np.isinf(z_safe) else 500.0])
-        s.P = Par(kind, sub, s.dt, False, np.zeros((s.nx, s.nx)), np.zeros(s.nx), s.theta_nom, f(xs), float(u_max), f(ys), f(C), f(qx), Qv,
+        s.P = Par(kind, sub, s.dt, False, np.zeros((s.nx, s.nx)), np.zeros(s.nx), s.theta_nom, f(xs), float(u_scale or u_max), f(ys), f(C), f(qx), f(Q),
                   s.u_max, f(xlim))
         if lin:   # the RK4 map of a linear system is linear: read its matrices off unit vectors
             I = np.eye(s.nx)
@@ -186,8 +185,8 @@ class Plant:
         return np.stack([r, np.zeros(n) if kind == "step" else np.clip(np.gradient(r, s.dt), -3, 3)], 1)
 
 
-def _msd(wall=0.0, q0=9.0, **kw):
-    c = np.zeros(8); c[6], c[7] = wall, q0
+def _msd(act=0.0, u0=99.0, **kw):
+    c = np.zeros(8); c[6], c[7] = act, u0
     for k, a in kw.items(): c[["cub", "tq", "vv", "tv", "sin", "gain"].index(k)] = a
     return c
 
@@ -207,38 +206,38 @@ def make_plant(name, noise="weak"):
                     r_max=1.2, noise_sd=[0.05 * k], pd=[4.0, 1.0], sub=5)
         if name == "msdstrong":
             ctx = {"2.5q3": _msd(cub=2.5), "3.75tanh3q": _msd(tq=2.5), "1.25v|v|": _msd(vv=2.5), "3tanh5v": _msd(tv=2.5),
-                   "2.9q3": _msd(cub=2.9), "2.5q3+fric": _msd(cub=2.5, tv=1.0), "-2.5q3": _msd(cub=-0.6, tq=-1.0),
+                   "2.9q3": _msd(cub=2.9), "2.5q3+fric": _msd(cub=2.5, tv=1.0), "-0.6q3-1.5tanh3q": _msd(cub=-0.6, tq=-1.0),
                    "3sin2q": _msd(sin=3.0), "-3.75tanh3q": _msd(tq=-2.5), "q3+2.4tanh5v": _msd(cub=1.0, tv=2.0), "-1.5sin2q+v|v|": _msd(sin=-1.5, vv=2.0),
                    "1.5tanh3q+3q3": _msd(tq=1.0, cub=3.0), "3.4sin2q": _msd(sin=3.4), "3sin2q+v|v|": _msd(sin=3.0, vv=1.5)}
             return Plant(full, contexts=ctx, dev=["2.5q3", "3.75tanh3q", "1.25v|v|", "3tanh5v"],
                          heldout=["3sin2q", "-3.75tanh3q", "q3+2.4tanh5v", "-1.5sin2q+v|v|", "1.5tanh3q+3q3"],
-                         novelty=dict(dev=dict(A="2.5q3", Anear="2.9q3", Arel="2.5q3+fric", D="-2.5q3"),
+                         novelty=dict(dev=dict(A="2.5q3", Anear="2.9q3", Arel="2.5q3+fric", D="-0.6q3-1.5tanh3q"),
                                       heldout=dict(A="3sin2q", Anear="3.4sin2q", Arel="3sin2q+v|v|", D="-3.75tanh3q")), **base)
-        # ambiguity: identical for q <= q0 = 0.6; beyond it a stiff wall or a destabilising cliff
-        W = {"wall": _msd(wall=9.0, q0=0.6), "cliff": _msd(wall=-6.0, q0=0.6), "free": _msd(),
-             "wall_h": _msd(wall=7.0, q0=0.55, vv=1.0), "cliff_h": _msd(wall=-5.0, q0=0.55, vv=1.0), "free_h": _msd(vv=1.0)}
-        if name == "msdnosep": base["z_safe"] = 0.55       # hard-to-cross soft limit below q0: no safe action separates the pair
-        return Plant(full, contexts=W, dev=["wall", "cliff"], heldout=["wall_h", "cliff_h"], novelty={}, desc=dict(ambiguous=("wall", "cliff"), q0=0.6), **base)
+        # ambiguity: identical for |u| <= u0 = 3; beyond it the actuator force has slope 1 + act (boost) or 1 - |act| (stall)
+        W = {"boost": _msd(act=1.0, u0=3.0), "stall": _msd(act=-0.7, u0=3.0), "free": _msd(),
+             "boost_h": _msd(act=0.8, u0=2.7, vv=1.0), "stall_h": _msd(act=-0.6, u0=2.7, vv=1.0)}
+        if name == "msdnosep": base.update(u_max=2.7, u_scale=6.0)
+        return Plant(full, contexts=W, dev=["boost", "stall"], heldout=["boost_h", "stall_h"], novelty={}, desc=dict(ambiguous=("boost", "stall"), u0=3.0), **base)
     if name == "pend":
         ctx = {"m0.6": _pend(0.6), "m1.0+fric": _pend(1.0, 0.5), "m1.4": _pend(1.4), "m1.8+fric": _pend(1.8, 0.5),
-               "m1.55": _pend(1.55), "m1.4+fric": _pend(1.4, 0.4), "m1.4,g-": _pend(0.7, g=1.2),
+               "m1.55": _pend(1.55), "m1.4+fric": _pend(1.4, 0.4), "m0.7,g1.2": _pend(0.7, g=1.2),
                "m1.2+fric": _pend(1.2, 0.25), "m2.2": _pend(2.2), "m0.8,g0.6": _pend(0.8, g=0.6), "m1,ks2": _pend(1.0, ks=2.0), "m1.6,g1.5": _pend(1.6, g=1.5),
                "m2.0": _pend(2.0), "m2.2+fric": _pend(2.2, 0.4)}
         return Plant(full, PEND, _pend(lin=1.0), ctx, ["m0.6", "m1.0+fric", "m1.4", "m1.8+fric"], ["m1.2+fric", "m2.2", "m0.8,g0.6", "m1,ks2", "m1.6,g1.5"],
-                     dict(dev=dict(A="m1.4", Anear="m1.55", Arel="m1.4+fric", D="m1.4,g-"),
+                     dict(dev=dict(A="m1.4", Anear="m1.55", Arel="m1.4+fric", D="m0.7,g1.2"),
                           heldout=dict(A="m2.2", Anear="m2.0", Arel="m2.2+fric", D="m0.8,g0.6")),
                      xs=[1.2, 2.5], ys=[0.1], C=[1.0], Q=[10.0, 0.1, 0.01, 3.0], qx=[0, 0], u_max=6.0, H=15, xlim=[3.0, 15.0], r_max=1.2,
                      noise_sd=[0.05 * k], pd=[4.0, 1.0], sub=5)
     if name == "twomass":
         ctx = {"hard": _two(a=4.0), "sat": _two(s=2.5, gs=1.5), "drag,g0.6": _two(bvv=1.0, g=0.6), "fric,g1.5": _two(mu=1.0, g=1.5),
-               "hard+": _two(a=4.8), "hard+fric": _two(a=4.0, mu=0.6), "soft,g-": _two(a=-0.5, s=-0.5, gs=-1.2),
+               "hard+": _two(a=4.8), "hard+fric": _two(a=4.0, mu=0.6), "soft,m0.6,g1.5": _two(s=-0.4, g=1.5, m2=0.6),
                "hard,gs": _two(a=2.5, gs=2.0), "gs-": _two(gs=-1.5), "m2=2": _two(m2=2.0, bvv=0.5), "sat,g0.7": _two(s=1.5, mu=0.8, g=0.7),
                "drag,g1.6": _two(bvv=1.5, a=1.0, g=1.6), "hard,gs+": _two(a=2.9, gs=2.3), "hard,gs,fric": _two(a=2.5, gs=2.0, mu=0.6)}
         return Plant(full, TWOMASS, _two(), ctx, ["hard", "sat", "drag,g0.6", "fric,g1.5"], ["hard,gs", "gs-", "m2=2", "sat,g0.7", "drag,g1.6"],
-                     dict(dev=dict(A="hard", Anear="hard+", Arel="hard+fric", D="soft,g-"),
+                     dict(dev=dict(A="hard", Anear="hard+", Arel="hard+fric", D="soft,m0.6,g1.5"),
                           heldout=dict(A="hard,gs", Anear="hard,gs+", Arel="hard,gs,fric", D="gs-")),
                      xs=[1.5, 1.2, 3.0, 2.5], ys=[0.1, 0.1], C=[0.0, 1.0], Q=[10.0, 0.1, 0.005, 3.0], qx=[0, 0, 0.02, 0], u_max=8.0, H=20,
-                     xlim=[5.0, 4.0, 25.0, 20.0], r_max=1.0, noise_sd=[0.05 * k, 0.05 * k], pd=[3.0, 0, 1.0, 0], sub=2, desc=dict(f_ref=0.25))
+                     xlim=[5.0, 4.0, 25.0, 20.0], r_max=1.0, noise_sd=[0.05 * k, 0.05 * k], pd=[3.0, 0, 1.0, 0], sub=3, desc=dict(f_ref=0.25))
     if name == "cartpole":
         ctx = {"m1.5,l1.0": _cart(m=1.5, l=1.0), "fric4": _cart(fc=4.0), "m1.0,l0.3": _cart(m=1.0, l=0.3), "ks-4": _cart(ks=-4.0),
                "m1.7,l1.05": _cart(m=1.7, l=1.05), "m1.5,l1.0,fric": _cart(m=1.5, l=1.0, fc=1.5), "l0.3,ks-4,g1.3": _cart(l=0.3, ks=-4.0, g=1.3),

@@ -72,9 +72,10 @@ def timing():
     print("timing: d=5, p=2, T=40, 30 trials (1200 steps), 4 contexts, cap 200 points, 16 histories")
     for name, kw in (("clear, noise .01", dict(noise=.01)), ("ambiguous, noise 1, related .7", dict(noise=1., related=.7))):
         truth, tr, prior = world(0, n=30, d=5, p=2, **kw)
+        jp = Prior(prior.kS.scaled(.7), prior.noise, kH=prior.kS.scaled(.3))
         for lab, f in (("independent", lambda: GPCOIN(IndependentRepertoire(prior, cap=200))),
-                       ("independent, max_open=8", lambda: GPCOIN(IndependentRepertoire(prior, cap=200), max_open=8)),
-                       ("joint cap 256", lambda: GPCOIN(JointRepertoire(Prior(prior.kS.scaled(.7), prior.noise, kH=prior.kS.scaled(.3)), cap=256)))):
+                       ("independent, n_hist 8", lambda: GPCOIN(IndependentRepertoire(prior, cap=200), n_hist=8)),
+                       ("joint, n_hist 4", lambda: GPCOIN(JointRepertoire(jp, cap=256), n_hist=4)), ("joint, n_hist 2", lambda: GPCOIN(JointRepertoire(jp, cap=256), n_hist=2))):
             L = f(); run(L, tr[:2]); L = f()
             ms = []
             for X, Y in tr:
@@ -97,7 +98,8 @@ def score(make, worlds):
     return np.mean(R, 0)
 
 
-def sensitivity(regime, seeds=5):
+def sensitivity(regime, seeds=5, only=None):
+    np.set_printoptions(suppress=True, linewidth=150)
     kw = dict(clear=dict(noise=.05), hard=dict(noise=.5, T=12, related=.5), single=dict(noise=.2, K=1))[regime]
     W = []
     for s in range(seeds):
@@ -108,11 +110,13 @@ def sensitivity(regime, seeds=5):
     print(f"{regime} {kw}, {seeds} seeds, 24 trials: acc ARI frag merge K-Ktrue nll/step-oracle trans.logscore Brier(end)")
     rows = [("default g1 a2 k1", {})] + [(f"gamma={g}", dict(gamma=g)) for g in (.1, .3, 3.)] + [(f"alpha={a}", dict(alpha=a)) for a in (.5, 9.)] \
         + [(f"kappa={k}", dict(kappa=k)) for k in (0., 4.)] + [("COIN .1/8.96/2.99", dict(gamma=.1, alpha=8.955, kappa=2.987)), ("sticky", dict(transition="sticky")),
-        ("none", dict(transition="none")), ("hard", dict(assignment="hard")), ("beam 16", dict(resample="beam")), ("n_hist=64", dict(n_hist=64))]
+        ("none", dict(transition="none")), ("hard", dict(assignment="hard")), ("beam 16", dict(resample="beam")), ("n_hist=64", dict(n_hist=64)), ("n_hist=8", dict(n_hist=8)), ("n_hist=4", dict(n_hist=4)), ("max_open=8", dict(max_open=8))]
+    if only: rows = [r for r in rows if r[0].startswith(only)]
     for lab, k in rows: print(f"  {lab:20s}", np.round(score(lambda p: GPCOIN(R(p), **{**base, **k}), W), 3), flush=True)
-    for lab, k in (("Xu merge 20", 20.), ("Xu merge 200", 200.), ("Xu no merge", None)): print(f"  {lab:20s}", np.round(score(lambda p: XuDPGP(R(p), merge_kl=k), W), 3), flush=True)
+    for lab, k in (("Xu merge 20", {}), ("Xu merge 200", dict(merge_kl=200.)), ("Xu merge 20 unseen .1", dict(unseen=.1)), ("Xu merge 20 unseen 1", dict(unseen=1.))):
+        print(f"  {lab:20s}", np.round(score(lambda p: XuDPGP(R(p), **k), W), 3), flush=True)
     for c in (.25, .5, 2.): print(f"  noise believed x{c:<5}", np.round(score(lambda p: GPCOIN(R(p.replace(noise=p.noise * c)), **base), W), 3), flush=True)
 
 
 if __name__ == "__main__":
-    timing() if sys.argv[1] == "timing" else sensitivity(sys.argv[1])
+    timing() if sys.argv[1] == "timing" else sensitivity(sys.argv[1], int((sys.argv + [5])[2]) if len(sys.argv) > 2 else 5, tuple(sys.argv[3].split(',')) if len(sys.argv) > 3 else None)

@@ -20,7 +20,7 @@ LEARNERS = dict(full=lambda: GPCOIN(make_rep()), hard=lambda: GPCOIN(make_rep(),
                 mix=lambda: GPCOIN(make_rep(), transition="none", birth=False, K=3), capped=lambda: GPCOIN(make_rep(), max_open=4),
                 novelty=lambda: NoveltyThreshold(make_rep(), -1.0), forget=lambda: GPCOIN(make_rep(), retain=False), pooled=lambda: SingleMemory(gp),
                 reset=lambda: SingleMemory(gp, reset_each_trial=True), nominal=lambda: SingleMemory(gp, learn=False),
-                xu=lambda: XuDPGP(make_rep()), xu_nomerge=lambda: XuDPGP(make_rep(), merge_kl=None))
+                xu=lambda: XuDPGP(make_rep()), xu_unseen=lambda: XuDPGP(make_rep(), unseen=.1), xu_nomerge=lambda: XuDPGP(make_rep(), merge_kl=None))
 
 
 @pytest.mark.parametrize("name", LEARNERS)
@@ -28,7 +28,7 @@ def test_no_leak_and_expected_partition(name):
     tr = make_trials(FS, TRUTH, 15, rng0()); L = LEARNERS[name]()
     assert not L.privileged
     run(L, tr, [Poison()] * len(tr)); path = L.diag()["map_path"]
-    if name in ("full", "hard", "crp", "sticky", "tau", "hmm", "mix", "capped", "novelty"): assert M.matched_accuracy(path, TRUTH) == 1, path
+    if name in ("full", "hard", "crp", "sticky", "tau", "hmm", "mix", "capped", "novelty", "xu_unseen"): assert M.matched_accuracy(path, TRUTH) == 1, path
     if name == "forget": assert path == (0, 0, 1, 1, 2, 3, 3, 4, 5, 6, 7)
     assert abs(sum(w for w, *_ in L.belief()) - 1) < 1e-9
 

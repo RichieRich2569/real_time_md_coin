@@ -81,6 +81,6 @@ def drift_thetas(plant, sched, kind="ramp", rate=0.02, rng=None):
     for c, si in zip(sched, s):
         th = plant.theta(c); t = th0 + si * (th - th0)
         if plant.kind == 1: t[4] = 0.0             # pendulum: the 'linearised' flag is not a physical parameter
-        if plant.kind == 0: t[7] = th[7]           # wall position is geometry, only its stiffness drifts
+        if plant.kind == 0: t[7] = th[7]           # the actuator threshold u0 does not drift
         out.append(t)
     return out

@@ -51,7 +51,7 @@ def closed_loop(plant, thetas, names, learner, ctrl, ref, seed, T=40, x0=None, o
             t0 = time.perf_counter()
             if observe: learner.observe(xi, y)
             t_obs[s] += time.perf_counter() - t0
-            cost[s] = float(plant.stage(xn[None], np.array([u]), ref[s + 1:s + 2])[0])
+            cost[s] = float(plant.stage(xn[None], np.array([u]), ref[s + 1])[0])
             X[s + 1], U[s] = xn, u; x = xn; s += 1
             if failed_at < 0 and plant.failed(x): failed_at = s
             if not np.all(np.isfinite(x)) or np.max(np.abs(x)) > 1e3:   # diverged: stop, remaining cost is NaN

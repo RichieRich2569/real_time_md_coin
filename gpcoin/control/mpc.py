@@ -12,7 +12,7 @@ Rules (belief = [(weight, mem, tag)], sorted; context held fixed over the horizo
             propagated by the nominal model linearised at the current state and the GP Jacobian is ignored (as in the prior study).
             Needs mem.predict(var=True) at every node, so it is much slower than the others; time is logged.
   expected  one common input sequence, weighted sum of the costs under each memory (scenario MPC). With fsample=True each memory is
-            replaced by one coherent posterior function draw per act(), the same at every step and candidate (see sample_fast)
+            replaced by one coherent posterior function draw per act(), the same at every step and candidate (see sample_fast; independent memories only)
   blend     weighted average of the first inputs of independently optimised plans (same random numbers for each)
   true      oracle dynamics (set_truth(theta));   nominal   zero residual
 Multi-memory rules drop memories with weight < 0.02 and renormalise. Evaluation budget is per dynamics hypothesis: expected and blend
@@ -25,11 +25,11 @@ import numpy as np
 from numba import njit
 from gpcoin.envs.plants import step_true_nb, step_nom_nb, add_residual_nb, xi_nb, stage_nb
 try:
-    from gpcoin.models.gp import fast_mean, fast_mean_var, pack_fast, tri_mul
+    from gpcoin.models.gp import fast_mean, fast_mean_var, pack_fast
 except ImportError:            # models not built yet: oracle and nominal rules still work
     fast_mean = None
 
-CFG = dict(pop=64, iters=4, elite=8, std0=0.4, std_min=0.02, rho=0.0, wmin=0.02)      # std in units of u_max; chosen by audit, see FROZEN.md
+CFG = dict(pop=64, iters=3, elite=8, std0=0.4, std_min=0.02, rho=0.6, wmin=0.02)      # std in units of u_max; chosen by audit, see FROZEN.md
 
 
 @njit(cache=True)
@@ -98,6 +98,7 @@ def sample_fast(mem, Z, rng):
         g(x) = mu(x) + k_post(x, Z) S^-1 delta,   k_post(x, Z) = k(x, Z) - k(x, X) (K + lam I)^-1 k(X, Z),
     i.e. exact joint draws at the anchor inputs Z (the predicted trajectory of the warm start), smoothly interpolated and reverting to the
     posterior mean away from Z. Linear memories: an exact weight draw. Outputs are independent given the inputs."""
+    if type(mem).__name__ not in ("ExactMemory", "LinearMemory"): raise NotImplementedError("fsample: independent memories only")
     P = mem.prior
     if hasattr(mem, "W"):
         F = list(mem.fast()); W = np.stack([mem.W[:, o] + np.sqrt(P.scale[o]) * np.linalg.cholesky(mem.P[P.q[o]] + 1e-10 * np.eye(len(mem.W)))
@@ -107,12 +108,21 @@ def sample_fast(mem, Z, rng):
     n, m = mem.n, len(Z); both = P.kH is not None; t, h = np.full(m, mem.clock), np.full(m, mem.head)
     Kzz = P.cov(Z, t, h); Kxz = np.ascontiguousarray(P.cov(mem.X, mem.t, mem.h, Z, t, h)); al = np.zeros((n + m, P.p)); al[:n] = mem.alpha[:n]
     for f in range(len(P.lam)):
-        V = tri_mul(mem.buf.J[f], Kxz, n); S = Kzz - V.T @ V; L = np.linalg.cholesky(S + 1e-6 * np.trace(Kzz) / m * np.eye(m))
+        J = np.tril(mem.buf.J[f, :n, :n]); V = J @ Kxz; L = np.linalg.cholesky(Kzz - V.T @ V + 1e-6 * np.trace(Kzz) / m * np.eye(m))
         for o in np.flatnonzero(P.q == f):
             b = np.sqrt(P.scale[o]) * np.linalg.solve(L.T, rng.standard_normal(m))              # S^-1 delta with delta = L eps
-            al[n:, o] = b; al[:n, o] -= mem.buf.J[f, :n, :n].T @ (np.tril(mem.buf.J[f, :n, :n]) @ (Kxz @ b)) if n else 0.0
-    wS, wH = np.append(mem.wS[:n], np.ones(m)), np.append(mem.wH[:n], np.ones(m))
-    return pack_fast(np.vstack([mem.X, Z]), al * wS[:, None], al * wH[:, None], P.hS, P.hH, np.flatnonzero(wH) if both else np.zeros(0, np.int64))
+            al[n:, o] = b; al[:n, o] -= J.T @ (V @ b)
+    one = np.ones(m); X = np.vstack([mem.X, Z]); wS, wH = np.append(mem.wS[:n], one), np.append(mem.wH[:n], one)
+    k = np.flatnonzero(wH) if both else np.zeros(0, np.int64)
+    return pack_fast(X, al * wS[:, None], X[k], (al * wH[:, None])[k], P.hS, P.hH)
+
+
+def merge_fast(fs, w):
+    """fast_mean tuple of the weighted sum of means sum_j w_j mu_j; None if the memories do not share lengthscales and features."""
+    a = fs[0]
+    if any(not all(np.array_equal(a[k], f[k]) for k in (2, 5, 8)) for f in fs[1:]): return None
+    cat = lambda k, s: np.ascontiguousarray(np.concatenate([f[k] * (wj if s else 1.0) for f, wj in zip(fs, w)]))
+    return (cat(0, 0), cat(1, 1), a[2], cat(3, 0), cat(4, 1), a[5], sum(wj * f[6] for f, wj in zip(fs, w)), sum(wj * f[7] for f, wj in zip(fs, w)), a[8])
 
 
 class Controller:
@@ -140,7 +150,14 @@ class Controller:
     def _mix(s, mems, w, moment):
         P, pl = s.plant.P, s.plant
         act = [(wj, m, m.fast()) for wj, m in zip(w, mems) if m.n > 0]
-        fv = [(wj, m.fast_var()) for wj, m in zip(w, mems)] if moment else []
+        fv = []
+        if moment:
+            for wj, m in zip(w, mems):
+                f = getattr(m, "fast_var", lambda: None)()
+                fv.append((wj, (lambda Xi, f=f: fast_mean_var(Xi, *f)) if f is not None else (lambda Xi, m=m: m.predict(Xi, var=True))))
+
+        f1 = merge_fast([a[2] for a in act], [a[0] for a in act]) if act and not moment else None
+        if f1 is not None: return lambda x, Us, R: roll_gp(P, x, Us, R, f1)      # same function in one pass
 
         def J(x, Us, R):
             m, H = Us.shape; X = np.repeat(x[None], m, 0); Xi = np.empty((m, pl.d)); c = np.zeros(m)
@@ -149,7 +166,7 @@ class Controller:
                 U = Us[:, t].copy(); xi_nb(P, X, U, Xi); Y = np.zeros((m, pl.p)); S = np.zeros((m, pl.p))
                 if moment:
                     for wj, f in fv:
-                        mu, v = fast_mean_var(Xi, *f); Y += wj * mu; S += wj * (v + mu ** 2)
+                        mu, v = f(Xi); Y += wj * mu; S += wj * (v + mu ** 2)
                     c += np.maximum(S - Y ** 2, 0.0) @ W[t]
                 else:
                     for wj, _, f in act: Y += wj * fast_mean(Xi, *f)
