@@ -19,7 +19,7 @@ Body schedule (body_every = M)
 import copy
 import numpy as np
 from .kernels import kmat, kdiag
-from .gp import Prior, ExactMemory, make_memory, pack_fast, tri_mul, factor, eliminate, LOG2PI
+from .gp import Prior, ExactMemory, as_point, as_inputs, make_memory, pack_fast, tri_mul, factor, eliminate, LOG2PI
 
 
 class IndependentRepertoire:
@@ -31,6 +31,7 @@ class IndependentRepertoire:
     K = property(lambda s: len(s.mems))
 
     def candidate(self, j, trial):
+        """Fresh copy of context j's memory at the given trial; j == K gives a new context from the prior."""
         if j == self.K:
             m = make_memory(self.new) if isinstance(self.new, Prior) else self.new()
             m.clock = float(trial)
@@ -39,6 +40,7 @@ class IndependentRepertoire:
         return m.propagate(trial - m.clock)
 
     def commit(self, j, mem, trial):
+        """New repertoire in which context j owns `mem`. Takes ownership of mem; self is unchanged."""
         r = copy.copy(self)
         mem.compress(self.cap)
         r.mems = self.mems[:j] + (mem,) + self.mems[j + 1:]
@@ -47,6 +49,7 @@ class IndependentRepertoire:
         return r
 
     def key(self, j):
+        """Hashable identity of memory j: equal keys mean identical memories, which lets histories share work."""
         return self.trials[j] if j < self.K else ()
 
 
@@ -108,7 +111,8 @@ class CutMemory:
         return mB, kh.T @ self.g, bv, hv, cov, Vs, Sx, U
 
     def predict(self, Xs, var=True):
-        Xs, P = np.ascontiguousarray(np.atleast_2d(np.asarray(Xs, float))), self.prior
+        """Mean and latent variance (m, p) of the function at inputs Xs (m, d), observation noise NOT included. var=False skips the variance (zeros)."""
+        Xs, P = as_inputs(Xs, self.prior.d), self.prior
         if not var:
             ts = np.full(len(Xs), self.clock)
             k = self._kt(P.hS, P.aS, Xs, ts, self.base.X, self.base.t)
@@ -118,12 +122,13 @@ class CutMemory:
         return mB + mH, np.maximum(bv + hv + 2 * cov, 0)[P.q].T * P.scale
 
     def components(self, Xs):
+        """Posterior of the shared and the context-specific part: dict with bm, hm (means), bv, hv (variances), cov, each (m, p)."""
         P = self.prior
-        mB, mH, bv, hv, cov = self._parts(np.atleast_2d(np.asarray(Xs, float)))[:5]
+        mB, mH, bv, hv, cov = self._parts(as_inputs(Xs, P.d))[:5]
         return dict(bm=mB, hm=mH, bv=bv[P.q].T * P.scale, hv=hv[P.q].T * P.scale, cov=cov[P.q].T * P.scale)
 
     def _point(self, xi, y):
-        P, x, y = self.prior, np.asarray(xi, float).reshape(1, -1), np.asarray(y, float).reshape(-1)
+        P = self.prior; x, y = as_point(xi, y, P.d, P.p)
         parts = self._parts(x)
         mB, mH, bv, hv, cov = parts[:5]
         S = np.maximum(bv + hv + 2 * cov, 0)[P.q, 0] * P.scale + np.maximum(P.noise, P.scale * P.lam[P.q])
@@ -131,9 +136,11 @@ class CutMemory:
         return x, y, parts, float(-0.5 * (LOG2PI + np.log(S) + e * e / S).sum())
 
     def logpdf(self, xi, y):
+        """log p(y | xi, data so far), noise included. Does not change the memory."""
         return self._point(xi, y)[-1]
 
     def update(self, xi, y):
+        """Learn one observation. Returns the predictive log density it had before it was learned."""
         x, y, (mB, _, bv, _, _, Vs, Sx, U), lp = self._point(xi, y)
         P, n = self.prior, self.n
         J, S = np.zeros((len(P.lam), n + 1, n + 1)), np.empty((len(P.lam), n + 1, n + 1))
@@ -149,13 +156,16 @@ class CutMemory:
         return lp
 
     def clone(self, head=None):
+        """Independent copy; learning in one does not affect the other. `head` selects the active context where a memory holds several."""
         return copy.copy(self)          # update() replaces arrays, never writes into them
 
     def propagate(self, dn):
+        """Let dn trials pass without data (applies the retention of the prior, if any). Returns self."""
         self.clock += dn
         return self
 
     def compress(self, cap):
+        """Reduce the stored data to at most `cap` observations. Returns self."""
         # same elimination policy as ExactMemory.compress, on the head kernel
         if self.n <= cap: return self
         P, f = self.prior, int(np.argmin(self.prior.lam))
@@ -165,14 +175,17 @@ class CutMemory:
         return self
 
     def fast(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean`: the posterior mean in a form that compiled controllers can call."""
         b, P = self.base, self.prior
         return pack_fast(b.X, b.alpha[:b.n] * (P.aS ** (self.clock - b.t))[:, None], self.X, self.g * (P.aH ** (self.clock - self.t))[:, None],
                          P.hS, P.hH)
 
     def fast_var(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean_var`, or None if this memory has no flat variance form."""
         return None                     # no flat variance form; use predict
 
     def state_dict(self):
+        """Everything learned, as plain arrays (the prior is not included)."""
         return dict(type="cut", X=self.X.copy(), Y=self.Y.copy(), t=self.t.copy(), new=self.new.copy(), clock=self.clock, head=self.head,
                     base=self.base.state_dict())
 
@@ -189,6 +202,7 @@ class JointRepertoire:
         self.K, self.labels, self.trials = 0, (), ()
 
     def candidate(self, j, trial):
+        """Fresh copy of context j's memory at the given trial; j == K gives a new context from the prior."""
         if self.M == 0:
             m = self.mem.clone(head=j)
             return m.propagate(trial - m.clock)
@@ -203,6 +217,7 @@ class JointRepertoire:
         return mem
 
     def commit(self, j, mem, trial):
+        """New repertoire in which context j owns `mem`. Takes ownership of mem; self is unchanged."""
         r = copy.copy(self)
         r.K, r.labels, r.trials = max(self.K, j + 1), self.labels + (int(j),), self.trials + (int(trial),)
         if self.M == 0:
@@ -222,6 +237,7 @@ class JointRepertoire:
         self.cuts, self.since = {}, 0
 
     def key(self, j):
+        """Hashable identity of memory j: equal keys mean identical memories, which lets histories share work."""
         return self.trials, self.labels, int(j)
 
     def components(self, j, Xs, trial):

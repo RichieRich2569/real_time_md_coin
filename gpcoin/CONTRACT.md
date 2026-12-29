@@ -4,7 +4,7 @@ Python: `gpcoin/.venv/Scripts/python.exe`, run from the workspace root `F:/Proje
 (package import `from gpcoin.models import ...`). numpy/scipy/numba only in library code; no torch. Style: short plain functions,
 a header docstring naming equations/source papers, few helpers, no input-validation boilerplate.
 
-LOW POWER: other experiments are running on the same machine. BLAS threads = 1 (`import gpcoin` sets the env vars, import it first), numba
+LOW POWER: other experiments are running on the same machine. BLAS threads = 1 (`gpcoin.experiments` and the tests set the env vars; the library itself does not), numba
 single-threaded (no parallel=True), at most 2 processes per agent, below-normal priority. No GPU. A test or check should
 take about a minute or less; split long suites by file and run them side by side (2 at a time) rather than dropping any.
 
@@ -31,6 +31,7 @@ Order inside a step: belief (pre-action) -> action -> physical transition -> y -
     mem.clone(), mem.propagate(dn)  (function evolution over dn elapsed trials; identity when a=1), mem.compress(cap), mem.n, mem.state_dict()
     mem.fast() -> tuple of plain arrays for a numba mean-prediction kernel (see control/)
     Prior mean 0 = nominal model.
+    COINMemory (coin_memory.py) implements this for g_n = a g_{n-1} + d + eta with unknown a; propagate(dn) applies the retention.
 
 ## Repertoire (models/repertoire.py) — the set of memories one contextual history owns (immutable; copy-on-write)
     rep.K; rep.candidate(j, trial) -> fresh mem clone for context j (j == rep.K means NEW, from the prior), propagated to `trial`
@@ -39,7 +40,7 @@ Order inside a step: belief (pre-action) -> action -> physical transition -> y -
     JointRepertoire(...): BODY-HEAD / multi-task; one joint GP, key = (canonical partition of all trials, j)
 
 ## Learner (inference/, baselines too) — the ONLY thing the harness and controllers see
-    L.begin_trial(true_ctx=None)     true_ctx is passed only when L.privileged is True
+    L.begin_trial(true_ctx=None)     true_ctx is passed only when L.privileged is True; GPCOIN also takes cue=<any hashable>
     L.belief() -> list[(weight, mem, tag)] sorted by weight, weights sum to 1, novel hypothesis included (tag 'new')
     L.observe(xi, y)                 xi (d,), y (p,)
     L.end_trial()

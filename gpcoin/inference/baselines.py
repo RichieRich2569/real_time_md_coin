@@ -13,6 +13,7 @@ class SingleMemory:
         self.mem, self.trial, self.logevs, self.logev = mem_factory(), -1, [], 0.0
 
     def begin_trial(self, true_ctx=None):
+        """Start a trial. true_ctx is the true context name; only privileged baselines receive it."""
         self.trial += 1
         if self.reset:
             self.mem = self.make()
@@ -21,17 +22,21 @@ class SingleMemory:
         self.logev = 0.0
 
     def belief(self):
+        """Current belief: list of (weight, memory, tag), heaviest first, weights sum to 1."""
         return [(1.0, self.mem, "single")]
 
     def observe(self, xi, y):
+        """Learn one sample: input xi (d,), residual y (p,)."""
         self.logev += self.mem.update(xi, y) if self.learn else self.mem.logpdf(xi, y)
 
     def end_trial(self):
+        """Finish the trial and commit what was learned."""
         self.logevs.append(self.logev)
         if self.cap is not None and self.mem.n > self.cap:
             self.mem.compress(self.cap)
 
     def diag(self):
+        """Summary of the run as a dict (number of contexts, labels, timings)."""
         return dict(K_post={1: 1.0}, K_mean=1.0, map_path=(0,) * len(self.logevs), map_label=0, map_tag="single", novel_mass=0.0,
                     ess=1.0, log_evidence=self.logev, cap_hits=0)
 
@@ -59,18 +64,22 @@ class OracleGate(_Gate):
         self.label = {}
 
     def begin_trial(self, true_ctx=None):
+        """Start a trial. true_ctx is the true context name; only privileged baselines receive it."""
         self.trial += 1; self.logev = 0.0
         self.new = true_ctx not in self.label
         self.j = self.label.setdefault(true_ctx, self.rep.K)
         self.mem = self.rep.candidate(self.j, self.trial)
 
     def belief(self):
+        """Current belief: list of (weight, memory, tag), heaviest first, weights sum to 1."""
         return [(1.0, self.mem, "new" if self.new else "c%d" % self.j)]
 
     def observe(self, xi, y):
+        """Learn one sample: input xi (d,), residual y (p,)."""
         self.logev += self.mem.update(xi, y)
 
     def end_trial(self):
+        """Finish the trial and commit what was learned."""
         self._commit(self.j, self.mem)
 
 
@@ -85,6 +94,7 @@ class NoveltyThreshold(_Gate):
         self.threshold, self.min_steps, self.cap = threshold, min_steps, max_contexts
 
     def begin_trial(self, true_ctx=None):
+        """Start a trial. true_ctx is the true context name; only privileged baselines receive it."""
         self.trial += 1; self.t = 0; self.logev = 0.0
         K = self.rep.K
         self.mems = [self.rep.candidate(j, self.trial) for j in range(K + (K < self.cap))]
@@ -92,9 +102,11 @@ class NoveltyThreshold(_Gate):
         self.j = self.path[-1] if self.path else 0                    # before any evidence: stay
 
     def belief(self):
+        """Current belief: list of (weight, memory, tag), heaviest first, weights sum to 1."""
         return [(1.0, self.mems[self.j], "new" if self.j == self.rep.K else "c%d" % self.j)]
 
     def observe(self, xi, y):
+        """Learn one sample: input xi (d,), residual y (p,)."""
         l = np.array([m.update(xi, y) for m in self.mems])
         self.logev += l[self.j]
         self.E += l; self.t += 1
@@ -105,6 +117,7 @@ class NoveltyThreshold(_Gate):
                 self.j = K
 
     def end_trial(self):
+        """Finish the trial and commit what was learned."""
         self._commit(self.j, self.mems[self.j])
         self.mems = [self.mems[self.j]]; self.j = 0                   # belief() stays valid between trials
 
@@ -134,14 +147,17 @@ class XuDPGP(GPCOIN):
         self.merge_kl, self.merges, self.unseen = merge_kl, 0, unseen
 
     def begin_trial(self, true_ctx=None):
+        """Start a trial. true_ctx is the true context name; only privileged baselines receive it."""
         super().begin_trial()
         self.data = []
 
     def belief(self):
+        """Current belief: list of (weight, memory, tag), heaviest first, weights sum to 1."""
         _, mem, tag = super().belief()[0]
         return [(1.0, mem, tag)]
 
     def observe(self, xi, y):
+        """Learn one sample: input xi (d,), residual y (p,)."""
         u, ev = int(np.argmax(self.rho)), self.logev
         e0 = self.E[u]
         super().observe(xi, y)
@@ -149,6 +165,7 @@ class XuDPGP(GPCOIN):
         self.data.append((np.array(xi, float), np.array(y, float)))
 
     def end_trial(self):
+        """Finish the trial and commit what was learned."""
         old = self.hist[0]
         super().end_trial()
         h, K = self.hist[0], len(old.births)

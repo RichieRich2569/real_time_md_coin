@@ -38,6 +38,7 @@ def _shuffle_runs(runs, rng, tries=200):
 
 
 def make_schedule(kind, names, n_trials, rng, dwell=1):
+    """List of n_trials context names of the given kind (module docstring)."""
     if kind == "novelty":
         A, An, Ar, D = [names[k] for k in ("A", "Anear", "Arel", "D")] if isinstance(names, dict) else names
         seq = [A, A, An, A, Ar, A, D, A]; b = max(1, n_trials // 8)

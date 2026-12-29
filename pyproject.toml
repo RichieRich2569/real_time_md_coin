@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "realtimecoin"
-version = "0.1.0"
-description = "Real-time (sequential) COIN motor-learning model, translated from MATLAB"
+version = "0.3.0"
+description = "Real-time (sequential) COIN motor-learning model, and GP-COIN: contextual inference over Gaussian-process memories"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -16,7 +16,7 @@ authors = [{name="Richard Marques Monteiro", email="rm967@cam.ac.uk"}]
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 urls = {Repository = "https://github.com/RichieRich2569/real_time_md_coin"}
-keywords = ["COIN", "contextual inference", "motor learning", "particle filter", "Bayesian"]
+keywords = ["COIN", "contextual inference", "Gaussian process", "motor learning", "particle filter", "Bayesian"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -32,18 +32,26 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+gp = [
+    "numba>=0.59",
+]
 test = [
     "pytest>=7.0",
+    "numba>=0.59",
+    "scikit-learn",
 ]
 
 [tool.setuptools.packages.find]
-include = ["realtimecoin*"]
+include = ["realtimecoin*", "gpcoin*"]
+exclude = ["gpcoin.tests*", "gpcoin.experiments*", "gpcoin.configs*", "gpcoin.results*", "gpcoin.docs*"]
+namespaces = false
 
 [tool.setuptools.package-data]
 realtimecoin = ["py.typed"]
+gpcoin = ["py.typed"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "gpcoin/tests"]
 # Make the validation/ namespace package importable when pytest is run from
 # the repo root (it is excluded from the wheel, so it is not on sys.path otherwise).
 pythonpath = ["."]

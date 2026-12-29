@@ -8,6 +8,7 @@ from scipy.optimize import linear_sum_assignment
 
 
 def contingency(path, truth):
+    """Count matrix (inferred labels x true contexts)."""
     a, b = np.unique(list(path), return_inverse=True)[1], np.unique([str(t) for t in truth], return_inverse=True)[1]
     M = np.zeros((a.max() + 1, b.max() + 1), int)
     np.add.at(M, (a, b), 1)
@@ -15,12 +16,14 @@ def contingency(path, truth):
 
 
 def matched_accuracy(path, truth):
+    """Share of trials labelled correctly under the best one-to-one matching of labels."""
     M = contingency(path, truth)
     r, c = linear_sum_assignment(-M)
     return M[r, c].sum() / M.sum()
 
 
 def adjusted_rand(path, truth):
+    """Adjusted Rand index between inferred and true partition (1 = same, 0 = chance)."""
     M = contingency(path, truth)
     c2 = lambda x: (x * (x - 1) / 2).sum()
     s, a, b, n = c2(M), c2(M.sum(1)), c2(M.sum(0)), c2(np.array([M.sum()]))
@@ -97,6 +100,7 @@ def prequential_nll(logevs, n_steps):
 
 
 def summary(path, truth):
+    """All label metrics of one run as a dict."""
     d = birth_delay(path, truth); v = [x for x in d.values() if x is not None]
     return dict(accuracy=matched_accuracy(path, truth), ari=adjusted_rand(path, truth), birth_delay=float(np.mean(v)) if v else None,
                 never_born=sum(x is None for x in d.values()), **partition_counts(path, truth))

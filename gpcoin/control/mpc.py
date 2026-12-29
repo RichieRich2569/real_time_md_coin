@@ -56,6 +56,7 @@ def _score(P, X, U, refs, t, H, J):
 
 @njit(cache=True)
 def roll_true(P, x0, Us, refs, th):          # th = plant theta (oracle)
+    """Cost of each input sequence in Us (m, H) from x0 under the true dynamics with parameters th."""
     m, H = Us.shape; X = np.empty((m, len(x0))); X[:] = x0; Xn = np.empty_like(X); J = np.zeros(m)
     for t in range(H):
         U = Us[:, t].copy(); step_true_nb(P, X, U, th, Xn); X, Xn = Xn, X; _score(P, X, U, refs, t, H, J)
@@ -64,6 +65,7 @@ def roll_true(P, x0, Us, refs, th):          # th = plant theta (oracle)
 
 @njit(cache=True)
 def roll_nom(P, x0, Us, refs):
+    """Cost of each input sequence in Us (m, H) from x0 under the nominal model."""
     m, H = Us.shape; X = np.empty((m, len(x0))); X[:] = x0; Xn = np.empty_like(X); J = np.zeros(m)
     for t in range(H):
         U = Us[:, t].copy(); step_nom_nb(P, X, U, Xn); X, Xn = Xn, X; _score(P, X, U, refs, t, H, J)
@@ -73,6 +75,7 @@ def roll_nom(P, x0, Us, refs):
 if fast_mean is not None:
     @njit(cache=True)
     def roll_gp(P, x0, Us, refs, fast):      # nominal + GP posterior mean, one memory
+        """Cost of each input sequence in Us (m, H) from x0 under nominal model + posterior mean `fast` of one memory."""
         m, H = Us.shape; n = len(x0); X = np.empty((m, n)); X[:] = x0; Xn = np.empty_like(X); J = np.zeros(m); Xi = np.empty((m, n + 1))
         for t in range(H):
             U = Us[:, t].copy(); xi_nb(P, X, U, Xi); Y = fast_mean(Xi, *fast)
@@ -97,7 +100,8 @@ def sample_fast(mem, Z, rng):
     """One posterior function draw as a fast_mean tuple. With r = g - mu the posterior deviation, delta ~ N(0, S), S = cov(r(Z)):
         g(x) = mu(x) + k_post(x, Z) S^-1 delta,   k_post(x, Z) = k(x, Z) - k(x, X) (K + lam I)^-1 k(X, Z),
     i.e. exact joint draws at the anchor inputs Z (the predicted trajectory of the warm start), smoothly interpolated and reverting to the
-    posterior mean away from Z. Linear memories: an exact weight draw. Outputs are independent given the inputs."""
+    posterior mean away from Z. A COINMemory first draws its retention. Linear memories: an exact weight draw. Outputs are independent given the inputs."""
+    if type(mem).__name__ == "COINMemory": return sample_fast(mem.members[rng.choice(len(mem.members), p=mem.weights)], Z, rng)   # draw a, then g | a
     if type(mem).__name__ not in ("ExactMemory", "LinearMemory"): raise NotImplementedError("fsample: independent memories only")
     P = mem.prior
     if hasattr(mem, "W"):
@@ -126,15 +130,20 @@ def merge_fast(fs, w):
 
 
 class Controller:
+    """CEM-MPC for one plant. rule: how the belief over contexts is used (module docstring); fsample: plan with function draws instead of means;
+    cfg overrides CFG. Call act() once per control step."""
     def __init__(s, plant, rule="map", rng_seed=0, fsample=False, **cfg):
         s.plant, s.rule, s.seed, s.fsample, s.cfg = plant, rule, rng_seed, fsample, {**CFG, **cfg}
         s.th = None; s.reset()
 
     def reset(s):
+        """Restart the random streams and forget the warm start."""
         s.rng = np.random.default_rng(s.seed); s.frng = np.random.default_rng([s.seed, 1])      # frng: function draws only
         s.warm = np.zeros(s.plant.H); s.n_fallback = 0; s.n_act = 0
 
-    def set_truth(s, theta): s.th = s.plant.theta(theta)
+    def set_truth(s, theta):
+        """Give the true context to the oracle rule 'true'."""
+        s.th = s.plant.theta(theta)
 
     def _anchors(s, x):    # inputs along the warm-start plan under the nominal model, plus a perturbed copy
         U = s.warm; X = [x]

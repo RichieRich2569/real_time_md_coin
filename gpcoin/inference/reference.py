@@ -12,6 +12,7 @@ from .hdp import log_path_prior
 
 
 def all_paths(n, kmax=None):
+    """Every appearance-ordered context path of n trials (at most kmax contexts)."""
     paths = [(0,)]
     for _ in range(n - 1):
         paths = [p + (j,) for p in paths for j in range(min(max(p) + 2, kmax or n))]
@@ -48,6 +49,7 @@ def exact_posterior(trials, kernel, noise, alpha, kappa, gamma, prior=None):
 
 
 def summaries(paths, w):
+    """Posterior over the number of contexts and the trial co-assignment matrix, from weighted paths."""
     n = len(paths[0])
     Kp, C = np.zeros(n + 1), np.zeros((n, n))
     for p, v in zip(paths, w):

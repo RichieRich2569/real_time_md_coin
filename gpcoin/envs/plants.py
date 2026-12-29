@@ -21,6 +21,7 @@ Par = namedtuple("Par", "kind sub dt lin A B thn xs us ys C qx Q u_max xlim")
 
 @njit(cache=True)
 def deriv(kind, x, u, th, dx):
+    """State derivative dx of plant `kind` at state x, input u and parameters th (their meaning is given in the comments)."""
     if kind == MSD:      # th = [q^3, 1.5tanh3q, .5v|v|, 1.2tanh5v, sin2q, u] coefficients (gpcc), extra actuator slope beyond |u| > u0, u0
         q, v = x[0], x[1]
         F = th[0] * q ** 3 + th[2] * 0.5 * v * abs(v) + th[5] * u
@@ -58,6 +59,7 @@ def deriv(kind, x, u, th, dx):
 
 @njit(cache=True)
 def step_true_nb(P, X, U, th, out):
+    """One control step of the true dynamics for a batch, RK4 with P.sub substeps, written into out."""
     n = X.shape[1]; h = P.dt / P.sub
     x, y, k1, k2, k3, k4 = np.empty(n), np.empty(n), np.empty(n), np.empty(n), np.empty(n), np.empty(n)
     for i in range(X.shape[0]):
@@ -76,6 +78,7 @@ def step_true_nb(P, X, U, th, out):
 
 @njit(cache=True)
 def step_nom_nb(P, X, U, out):
+    """One control step of the nominal model for a batch, written into out."""
     if not P.lin:
         step_true_nb(P, X, U, P.thn, out)
         return
@@ -89,6 +92,7 @@ def step_nom_nb(P, X, U, out):
 
 @njit(cache=True)
 def add_residual_nb(P, Xn, Y):
+    """Add normalised residuals Y to nominal next states Xn in place (velocity, and position by dt/2)."""
     p = Y.shape[1]
     for i in range(Y.shape[0]):
         for j in range(p):
@@ -98,6 +102,7 @@ def add_residual_nb(P, Xn, Y):
 
 @njit(cache=True)
 def xi_nb(P, X, U, out):
+    """Normalised GP input [state, input] for a batch, written into out."""
     n = X.shape[1]
     for i in range(X.shape[0]):
         for j in range(n): out[i, j] = X[i, j] / P.xs[j]
@@ -106,6 +111,7 @@ def xi_nb(P, X, U, out):
 
 @njit(cache=True)
 def stage_nb(P, X, U, r, rd, w, J):   # J += w * stage cost of state X reached with input U
+    """Add w times the stage cost of states X to J."""
     p = len(P.C); Q = P.Q
     for i in range(X.shape[0]):
         z = 0.0; zd = 0.0; c = 0.0
@@ -139,27 +145,35 @@ class Plant:
         X = np.ascontiguousarray(np.atleast_2d(X), dtype=float)
         return X, np.ascontiguousarray(np.broadcast_to(np.ravel(U), (len(X),)), dtype=float)
 
-    def theta(s, th): return s.contexts[th] if isinstance(th, str) else np.asarray(th, float)
+    def theta(s, th):
+        """Parameters of a context given by name (or passed through as an array)."""
+        return s.contexts[th] if isinstance(th, str) else np.asarray(th, float)
 
     def step_true(s, X, U, theta):
+        """Noise-free next states under context theta."""
         return s._map(*s._in(X, U), s.theta(theta)).reshape(np.shape(X))
 
     def step_nom(s, X, U):
+        """Next states under the nominal model."""
         X2, U2 = s._in(X, U); out = np.empty_like(X2); step_nom_nb(s.P, X2, U2, out)
         return out.reshape(np.shape(X))
 
     def sample(s, x, u, theta, rng):
+        """One noisy next state under context theta (process noise on the velocities)."""
         xn = s.step_true(x, u, theta); xn[..., s.p:] += s.P.ys * s.noise_sd * rng.standard_normal(xn[..., s.p:].shape)
         return xn
 
     def step_model(s, X, U, Y):
+        """Next states of nominal model + normalised residual Y (m, p)."""
         Xn = np.atleast_2d(s.step_nom(X, U)); add_residual_nb(s.P, Xn, np.ascontiguousarray(np.atleast_2d(Y), dtype=float))
         return Xn.reshape(np.shape(X))
 
     def residual(s, X, U, Xn):
+        """Normalised residual (m, p) that explains next states Xn: the observation y a learner receives."""
         return (np.atleast_2d(Xn) - np.atleast_2d(s.step_nom(X, U)))[:, s.p:] / s.P.ys
 
     def xi(s, X, U):
+        """Normalised learner input (m, d) = [state, input]."""
         X, U = s._in(X, U); out = np.empty((len(X), s.d)); xi_nb(s.P, X, U, out)
         return out
 
@@ -169,8 +183,12 @@ class Plant:
         X, U = s._in(X, U); J = np.zeros(len(X)); stage_nb(s.P, X, U, float(r), float(rd), 1.0, J)
         return J
 
-    def output(s, X): return np.asarray(X)[..., :s.p] @ s.P.C
-    def failed(s, x): return bool(not np.all(np.isfinite(x)) or np.any(np.abs(x) > s.P.xlim))
+    def output(s, X):
+        """Tracked output of states X."""
+        return np.asarray(X)[..., :s.p] @ s.P.C
+    def failed(s, x):
+        """True if the state is non-finite or outside the plant limits."""
+        return bool(not np.all(np.isfinite(x)) or np.any(np.abs(x) > s.P.xlim))
 
     def reference(s, kind, T_total, rng):
         """(T_total + H + 1, 2) rows [z_ref, zdot_ref]. step: new level every 2 s; sine: 0.4 of the plant frequency scale; mix: sine + square."""
@@ -200,6 +218,7 @@ SD = {"weak": 1.0, "strong": 4.0}     # process-noise sd multiplier
 
 
 def make_plant(name, noise="weak"):
+    """Build a plant by name with 'weak' or 'strong' process noise."""
     k = SD[noise]; full = name + ("" if noise == "weak" else "_strong_noise")
     if name in ("msdstrong", "msdamb", "msdnosep"):
         base = dict(kind=MSD, thn=_msd(), xs=[1.2, 2.5], ys=[0.1], C=[1.0], Q=[10.0, 0.1, 0.01, 3.0], qx=[0, 0], u_max=6.0, H=15, xlim=[3.0, 15.0],

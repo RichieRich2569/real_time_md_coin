@@ -14,6 +14,7 @@ from .gp import Prior, LOG2PI
 
 
 def subsample(datasets, max_n, seed=0):
+    """At most max_n random points of every (X, Y) data set."""
     rng = np.random.default_rng(seed)
     out = []
     for X, Y in datasets:
@@ -35,6 +36,7 @@ class KernelPar:
         self.size = len(self.x0)
 
     def kernel(self, x):
+        """Kernel with log-parameters x."""
         e, d = np.exp(x[:self.size]), self.d
         r = e[d + 1:] if self.lin else e
         kw = dict(v0=e[0], v=e[1:d + 1]) if self.lin else {}
@@ -42,6 +44,7 @@ class KernelPar:
         return Kernel(self.kind, d, **kw)
 
     def grad(self, G, X, k, K):
+        """Gradient <G, dK/dlog x> for a symmetric G."""
         # <G, dK/dlog x>, G symmetric
         g = []
         if self.lin: g += [[k.v0 * G.sum()], k.v * ((G @ X) * X).sum(0)]
@@ -82,6 +85,7 @@ def _amplitudes(datasets, noise):
 
 
 def prior_objective(datasets, par, noise):
+    """Function x -> (summed log marginal likelihood, gradient) over independent data sets."""
     def f(x):
         k, sc = par.kernel(x), np.exp(np.r_[0, x[par.size:]])
         L, g, gs = 0.0, np.zeros(par.size), np.zeros(len(noise))
@@ -105,6 +109,7 @@ def fit_prior(datasets, kind, noise, max_n=120, maxiter=80, x0=None, seed=0):
 
 
 def body_head_objective(X, Y, c, pS, pH, noise):
+    """Function x -> (log marginal likelihood, gradient) of the body + head model with labels c."""
     M = (c[:, None] == c[None]).astype(float)
     def f(x):
         kS, kH, sc = pS.kernel(x[:pS.size]), pH.kernel(x[pS.size:pS.size + pH.size]), np.exp(np.r_[0, x[pS.size + pH.size:]])

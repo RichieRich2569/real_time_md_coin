@@ -12,6 +12,8 @@ LOG2E, LN2HI, LN2LO, MAGIC = 1.4426950408889634, 6.93147180369123816490e-01, 1.9
 
 
 class Kernel:
+    """Covariance function on R^d. kind: 'lin', 'rbf' or 'add' (sum). v0: bias variance; v: variance of each linear weight;
+    sf2: RBF variance; ls: RBF length scale of each input. Scalars are used for every input. k(A, B) gives the matrix."""
     def __init__(self, kind, d, v0=1.0, v=1.0, sf2=1.0, ls=1.0):
         self.kind, self.d = kind, d
         self.v0, self.v = (0.0, np.zeros(d)) if kind == "rbf" else (float(v0), np.broadcast_to(np.asarray(v, float), (d,)).copy())
@@ -20,9 +22,11 @@ class Kernel:
 
     @property
     def h(self):
+        """Flat parameter vector used by the compiled code."""
         return np.concatenate([[self.v0], self.v, [self.sf2], 1 / self.ls])
 
     def scaled(self, c):
+        """The same kernel with its variance multiplied by c."""
         return Kernel(self.kind, self.d, self.v0 * c, self.v * c, self.sf2 * c, self.ls)
 
     def __call__(self, A, B):
@@ -33,11 +37,13 @@ class Kernel:
 
 
 def zero_kernel(d):
+    """The kernel of a function that is always zero."""
     return Kernel("lin", d, v0=0.0, v=0.0)
 
 
 @njit(cache=True, fastmath={"contract", "nnan", "ninf"}, error_model="numpy")
 def vexp(z, n, t, ti, out, c):
+    """Vectorised out[j] += c exp(z[j]) for z <= 0."""
     # out[j] += c exp(z[j]), z <= 0; argument reduction + degree-11 polynomial (rel. error ~1e-15), written so LLVM vectorises it.
     # t is a float64 scratch buffer and ti its int64 view.
     for j in range(n):
@@ -55,6 +61,7 @@ def vexp(z, n, t, ti, out, c):
 
 @njit(cache=True, fastmath=True, error_model="numpy")
 def kmat(A, B, h):
+    """Kernel matrix (m, n) between rows of A and B for parameters h."""
     m, n, d = A.shape[0], B.shape[0], A.shape[1]
     K = np.zeros((m, n))
     v0, sf2, lin = h[0], h[d + 1], False
@@ -89,6 +96,7 @@ def kmat(A, B, h):
 
 @njit(cache=True, fastmath=True, error_model="numpy")
 def kdiag(A, h):
+    """k(a, a) for every row of A."""
     d = A.shape[1]
     o = np.empty(A.shape[0])
     for i in range(A.shape[0]):

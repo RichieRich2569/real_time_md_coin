@@ -14,6 +14,11 @@ current posterior and predictive summaries. Scalar and multi-dimensional latent
 states are both supported, along with a run-averaging ensemble wrapper. Only
 `numpy` and `scipy` are required.
 
+The same distribution contains `gpcoin`, in which every context stores a function
+(a Gaussian process) instead of a vector, with learned retention and drift. It
+needs `numba` as well: `pip install -e .[gp]`. See
+[`docs/gpcoin.md`](docs/gpcoin.md) and `examples/gpcoin_quickstart.py`.
+
 ## Install
 
 ```
@@ -62,6 +67,8 @@ contingency-independent stationary prior instead of the live posterior; pass
   table, the query catalogue, scalar vs multi-dimensional dispatch, context
   alignment, persistence, the ensemble, the validation suite, and the
   differences from the MATLAB original.
+- [`docs/gpcoin.md`](docs/gpcoin.md) -- GP-COIN: model, use, settings, relation to
+  `RealTimeCOIN`, limits.
 - [`docs/api_mapping.md`](docs/api_mapping.md) -- a MATLAB method to Python call
   mapping for `@RealTimeCOIN` and `@RealTimeCOINEnsemble`.
 

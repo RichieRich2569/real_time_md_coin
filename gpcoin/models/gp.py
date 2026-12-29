@@ -48,11 +48,13 @@ class Prior:
             self.lam, self.q = lam, np.arange(self.p)
 
     def replace(self, **kw):
+        """Copy with some arguments changed."""
         a = dict(kS=self.kS, noise=self.noise, scale=self.scale, kH=self.kH, aS=self.aS, aH=self.aH)
         a.update(kw)
         return Prior(**a)
 
     def cov(self, X, t, h, X2=None, t2=None, h2=None):
+        """Prior covariance (kernel units, no noise) between points at inputs X, trials t, contexts h and a second such set."""
         # full prior covariance (kernel units, no noise)
         X2, t2, h2 = (X, t, h) if X2 is None else (X2, t2, h2)
         dt = np.abs(np.asarray(t, float)[:, None] - np.asarray(t2, float)[None])
@@ -64,9 +66,24 @@ class Prior:
         return K
 
 
+def as_point(xi, y, d, p):
+    """One observation as (1, d) and (p,) arrays. Compiled code does not check bounds, so wrong sizes must stop here."""
+    x, y = np.ascontiguousarray(np.asarray(xi, float).reshape(1, -1)), np.ascontiguousarray(np.asarray(y, float).reshape(-1))
+    if x.shape[1] != d or y.size != p: raise ValueError(f"expected an input of size {d} and an output of size {p}, got {x.shape[1]} and {y.size}")
+    return x, y
+
+
+def as_inputs(Xs, d):
+    """Query inputs as a contiguous (m, d) array, checked."""
+    X = np.ascontiguousarray(np.atleast_2d(np.asarray(Xs, float)))
+    if X.ndim != 2 or X.shape[1] != d: raise ValueError(f"expected inputs of shape (m, {d}), got {X.shape}")
+    return X
+
+
 # ---------------------------------------------------------------- numba core
 @njit(**FM)
 def tri_mul(J, k, n):
+    """J k for lower-triangular J (n, n) and k (n, m)."""
     # J k for lower-triangular J (n,n) and k (n,m), row-major
     m = k.shape[1]
     V = np.zeros((n, m))
@@ -89,6 +106,7 @@ def tri_mul(J, k, n):
 
 @njit(**FM)
 def tri_vec(J, k, n):
+    """J k for lower-triangular J and a vector k."""
     v = np.empty(n)
     for i in range(n):
         s, Ji = 0.0, J[i]
@@ -100,6 +118,7 @@ def tri_vec(J, k, n):
 
 @njit(**FM)
 def tri_tvec(J, v, n):
+    """J^T v for lower-triangular J."""
     # J^T v
     b = np.zeros(n)
     for i in range(n):
@@ -111,6 +130,7 @@ def tri_tvec(J, v, n):
 
 @njit(**FM)
 def cross_vec(x, X, n, wS, wH, hS, hH, both):
+    """Prior covariance between one input and the n stored points, with retention weights."""
     k = kmat(x, X[:n], hS)[0]
     for i in range(n):
         k[i] *= wS[i]
@@ -123,6 +143,7 @@ def cross_vec(x, X, n, wS, wH, hS, hH, both):
 
 @njit(**FM)
 def point_stats(x, X, n, wS, wH, hS, hH, both, J, alpha, q, lam, scale, noise, y):
+    """One-point predictive: whitened covariance V and latent variance s per factor, error e, log density."""
     # one-point predictive: k*, J k* per factor, latent var (kernel units) per factor, residual, log N(y; mu, var + noise)
     k = cross_vec(x, X, n, wS, wH, hS, hH, both)
     kss = kdiag(x, hS)[0] + (kdiag(x, hH)[0] if both else 0.0)
@@ -146,6 +167,7 @@ def point_stats(x, X, n, wS, wH, hS, hH, both, J, alpha, q, lam, scale, noise, y
 
 @njit(**FM)
 def append_point(J, alpha, n, V, s, e, q, lam):
+    """Grow the inverse Cholesky factors J and dual weights alpha by one observation, O(n^2)."""
     # J <- [[J, 0], [-b^T/r, 1/r]], b = J^T V, r^2 = s + lam;   alpha <- [alpha - b e/r^2, e/r^2]
     for f in range(len(lam)):
         r2 = s[f] + lam[f]
@@ -165,6 +187,7 @@ def append_point(J, alpha, n, V, s, e, q, lam):
 
 @njit(**FM)
 def predict_core(Xs, X, n, wS, wH, hS, hH, both, J, alpha, q, scale, want_var):
+    """Posterior mean and latent variance at inputs Xs from the dual representation."""
     m, p = Xs.shape[0], alpha.shape[1]
     k = kmat(X[:n], Xs, hS)
     for i in range(n):
@@ -233,6 +256,7 @@ def _rbf_sum(Xs, Z, A, il, mu):
 
 @njit(**FM)
 def monomials(Xs, E):
+    """Polynomial features of [1, x] listed in the index table E."""
     # feature f = z[E0] z[E1] z[E2] with z = [1, x]
     m = Xs.shape[0]
     F = np.ones((m, E.shape[0]))
@@ -321,6 +345,7 @@ def factor(K, lam):
 
 @njit(**FM)
 def eliminate(P, rel, lam, drop):
+    """Backward elimination: mask of the points left after removing `drop` points, least informative first."""
     # backward elimination on P = (K + lam I)^-1: remove `drop` points one by one, each time the one with the smallest
     # rel_i * leave-one-out latent variance (1/P_ii - lam); exact O(n^2) downdate after each removal
     n = P.shape[0]
@@ -353,6 +378,8 @@ class _Buf:
 
 
 class ExactMemory:
+    """Exact GP posterior over one function (or shared + context-specific parts), grown one observation at a time.
+    n: retained points; n_seen: points ever learned; clock: current trial; head: active context. Clones share buffers until they change."""
     def __init__(self, prior, trial=0, head=0, cap0=64):
         self.prior, self.clock, self.head, self.n = prior, float(trial), int(head), 0
         self.buf = _Buf(cap0, prior.d, prior.p, len(prior.lam))
@@ -391,19 +418,21 @@ class ExactMemory:
 
     # -- contract
     def predict(self, Xs, var=True):
-        Xs = np.ascontiguousarray(np.atleast_2d(np.asarray(Xs, float)))
+        """Mean and latent variance (m, p) of the function at inputs Xs (m, d), observation noise NOT included. var=False skips the variance (zeros)."""
+        Xs = as_inputs(Xs, self.prior.d)
         return predict_core(Xs, *self._args(), self.prior.scale, var)
 
     def _stats(self, xi, y):
         P = self.prior
-        x = np.ascontiguousarray(np.asarray(xi, float).reshape(1, -1))
-        y = np.ascontiguousarray(np.asarray(y, float).reshape(-1))
+        x, y = as_point(xi, y, P.d, P.p)
         return (x, y) + point_stats(x, *self._args(), P.lam, P.scale, P.noise, y)
 
     def logpdf(self, xi, y):
+        """log p(y | xi, data so far), noise included. Does not change the memory."""
         return self._stats(xi, y)[-1]
 
     def update(self, xi, y):
+        """Learn one observation. Returns the predictive log density it had before it was learned."""
         self._own()
         x, y, V, s, e, lp = self._stats(xi, y)
         b, n = self.buf, self.n
@@ -415,6 +444,7 @@ class ExactMemory:
         return lp
 
     def clone(self, head=None):
+        """Independent copy; learning in one does not affect the other. `head` selects the active context where a memory holds several."""
         c = copy.copy(self)
         c.alpha = self.alpha.copy()
         c.wS, c.wH = self.wS.copy(), self.wH.copy()
@@ -423,6 +453,7 @@ class ExactMemory:
         return c
 
     def propagate(self, dn):
+        """Let dn trials pass without data (applies the retention of the prior, if any). Returns self."""
         if dn:
             self.clock += dn
             if self.prior.aS != 1 or self.prior.aH != 1: self._weights()
@@ -445,29 +476,35 @@ class ExactMemory:
         self._weights()
         return self
 
-    def compress(self, cap, head=None):
-        """Keep `cap` points (with head=j: `cap` points of head j, other heads untouched); the result is the exact GP posterior given that subset (exact when n <= cap).
+    def select(self, cap, head=None):
+        """Indices of the points to keep when at most `cap` may stay (with head=j: `cap` points of head j, all of the others).
         Policy: backward greedy elimination of the point the others predict best (smallest leave-one-out latent variance), multiplied by
         the share of its prior variance still relevant now (a^2(clock - t), so drifted-away data go first). It ignores Y, so the selection
         does not bias the residuals; dropping data can only widen the posterior. The factor with the smallest lam decides."""
         over = (self.n if head is None else int((self.h == head).sum())) - cap
-        if over <= 0: return self
+        if over <= 0: return np.ones(self.n, bool)
         P, f = self.prior, int(np.argmin(self.prior.lam))
-        J = self.buf.J[f, :self.n, :self.n]
-        J = np.tril(J)
+        J = np.tril(self.buf.J[f, :self.n, :self.n])
         dt = self.clock - self.t
         s, k = kdiag(self.X, P.hS), kdiag(self.X, P.hH)
         rel = (s * P.aS ** (2 * dt) + k * P.aH ** (2 * dt)) / np.maximum(s + k, 1e-300)
         if head is not None: rel = np.where(self.h == head, rel, 1e200)
-        keep = eliminate(np.ascontiguousarray(J.T @ J), rel, P.lam[f], over)
+        return eliminate(np.ascontiguousarray(J.T @ J), rel, P.lam[f], over)
+
+    def compress(self, cap, head=None):
+        """Keep only the points chosen by :meth:`select`. The result is the exact GP posterior given that subset (unchanged when n <= cap)."""
+        keep = self.select(cap, head)
+        if keep.all(): return self
         return self.condition(self.X[keep], self.Y[keep], self.t[keep], self.h[keep])
 
     def fast(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean`: the posterior mean in a form that compiled controllers can call."""
         n, al = self.n, self.alpha[:self.n]
         act = np.flatnonzero(self.wH[:n]) if self.both else np.zeros(0, np.int64)
         return pack_fast(self.X, al * self.wS[:n, None], self.X[act], al[act] * self.wH[act, None], self.prior.hS, self.prior.hH)
 
     def fast_var(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean_var`, or None if this memory has no flat variance form."""
         P, n = self.prior, self.n
         return (self.X, self.wS[:n], self.wH[:n], P.hS, P.hH, self.buf.J, self.alpha[:n], P.q, P.scale,
                 np.zeros((0, P.p)), np.zeros((len(P.lam), 0, 0)), np.zeros((0, 3), np.int64))
@@ -475,7 +512,7 @@ class ExactMemory:
     def components(self, Xs):
         """Posterior of the two additive parts for the active head: dict with bm, hm (means), bv, hv (vars), cov (body-head
         cross-covariance), each (m,p). Total var = bv + hv + 2 cov."""
-        P, n, Xs = self.prior, self.n, np.atleast_2d(np.asarray(Xs, float))
+        P, n, Xs = self.prior, self.n, as_inputs(Xs, self.prior.d)
         kb = kmat(self.X, Xs, P.hS) * self.wS[:n, None]
         kh = kmat(self.X, Xs, P.hH) * self.wH[:n, None]
         m = len(Xs)
@@ -489,10 +526,12 @@ class ExactMemory:
         return dict(bm=kb.T @ self.alpha[:n], hm=kh.T @ self.alpha[:n], bv=bv, hv=hv, cov=cov)
 
     def state_dict(self):
+        """Everything learned, as plain arrays (the prior is not included)."""
         return dict(type="exact", X=self.X.copy(), Y=self.Y.copy(), t=self.t.copy(), h=self.h.copy(), clock=self.clock, head=self.head,
                     n_seen=self.n_seen)
 
     def load_state(self, s):
+        """Restore :meth:`state_dict` into a memory built from the same prior. Returns self."""
         self.clock, self.head = s["clock"], int(s["head"])
         self.condition(s["X"], s["Y"], s["t"], s["h"])
         self.n_seen = s["n_seen"]
@@ -508,6 +547,7 @@ def monomial_table(d, degree):
 
 @njit(**FM)
 def lin_stats(x, y, W, P, E, q, lam, scale, noise):
+    """One-point predictive in weight space: gains G, variances s, errors e, log density."""
     f = monomials(x, E)[0]
     nf = len(f)
     G, s = np.zeros((len(lam), nf)), np.zeros(len(lam))
@@ -530,6 +570,7 @@ def lin_stats(x, y, W, P, E, q, lam, scale, noise):
 
 @njit(**FM)
 def lin_update(W, P, G, s, e, q, lam):
+    """Rank-one update of weight mean W and covariance P in place."""
     for a in range(len(lam)):
         c = 1 / (s[a] + lam[a])
         for i in range(G.shape[1]):
@@ -555,7 +596,8 @@ class LinearMemory:
     n_seen = property(lambda s: s.n)
 
     def predict(self, Xs, var=True):
-        F, P = monomials(np.ascontiguousarray(np.atleast_2d(np.asarray(Xs, float))), self.E), self.prior
+        """Mean and latent variance (m, p) of the function at inputs Xs (m, d), observation noise NOT included. var=False skips the variance (zeros)."""
+        F, P = monomials(as_inputs(Xs, self.prior.d), self.E), self.prior
         mu = F @ self.W
         if not var: return mu, np.zeros_like(mu)
         v = np.stack([((F @ Pq) * F).sum(1) for Pq in self.P], 1)
@@ -563,23 +605,27 @@ class LinearMemory:
 
     def _stats(self, xi, y):
         P = self.prior
-        return lin_stats(np.asarray(xi, float).reshape(1, -1), np.asarray(y, float).reshape(-1), self.W, self.P, self.E, P.q, P.lam, P.scale, P.noise)
+        return lin_stats(*as_point(xi, y, P.d, P.p), self.W, self.P, self.E, P.q, P.lam, P.scale, P.noise)
 
     def logpdf(self, xi, y):
+        """log p(y | xi, data so far), noise included. Does not change the memory."""
         return self._stats(xi, y)[-1]
 
     def update(self, xi, y):
+        """Learn one observation. Returns the predictive log density it had before it was learned."""
         G, s, e, lp = self._stats(xi, y)
         lin_update(self.W, self.P, G, s, e, self.prior.q, self.prior.lam)
         self.n += 1
         return lp
 
     def clone(self, head=None):
+        """Independent copy; learning in one does not affect the other. `head` selects the active context where a memory holds several."""
         c = copy.copy(self)
         c.P, c.W = self.P.copy(), self.W.copy()
         return c
 
     def propagate(self, dn):
+        """Let dn trials pass without data (applies the retention of the prior, if any). Returns self."""
         self.clock += dn
         a = self.prior.aS ** dn
         if a != 1:
@@ -588,9 +634,11 @@ class LinearMemory:
         return self
 
     def compress(self, cap):
+        """Reduce the stored data to at most `cap` observations. Returns self."""
         return self
 
     def fast(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean`: the posterior mean in a form that compiled controllers can call."""
         P, d = self.prior, self.prior.d
         z, zp = np.zeros((0, d)), np.zeros((0, P.p))
         o = np.ones(d)
@@ -598,15 +646,18 @@ class LinearMemory:
         return z, zp, o, z, zp, o, np.zeros((d + 1, P.p)), self.W.copy(), self.E
 
     def fast_var(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean_var`, or None if this memory has no flat variance form."""
         P, d = self.prior, self.prior.d
         nf = len(P.lam)
         h = np.zeros(2 * d + 2)
         return np.zeros((0, d)), np.zeros(0), np.zeros(0), h, h, np.zeros((nf, 0, 0)), np.zeros((0, P.p)), P.q, P.scale, self.W, self.P, self.E
 
     def state_dict(self):
+        """Everything learned, as plain arrays (the prior is not included)."""
         return dict(type="linear", W=self.W.copy(), P=self.P.copy(), clock=self.clock, n=self.n)
 
     def load_state(self, s):
+        """Restore :meth:`state_dict` into a memory built from the same prior. Returns self."""
         self.W, self.P, self.clock, self.n = s["W"].copy(), s["P"].copy(), s["clock"], int(s["n"])
         return self
 

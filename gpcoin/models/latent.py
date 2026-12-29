@@ -14,15 +14,17 @@ import copy
 import numpy as np
 from numba import njit
 from .kernels import kmat, kdiag, zero_kernel
-from .gp import Prior, ExactMemory, FM, LOG2PI, factor, tri_mul, pack_fast, fast_mean
+from .gp import Prior, ExactMemory, as_point, as_inputs, FM, LOG2PI, factor, tri_mul, pack_fast, fast_mean
 from .hyper import KernelPar, fit_prior, lml_grad, subsample, _minimise, _amplitudes
 
 
 def sqd(A, B):
+    """Squared Euclidean distances between rows of A and B."""
     return ((A[:, None] - B[None]) ** 2).sum(-1)
 
 
 def latent_objective(X, Y, c, C, dq, pS, pH, noise):
+    """Function x -> (log posterior, gradient) of kernels, length scale and context embeddings."""
     # x = [body, head, log scale_2.., log lth, theta (C,dq)]; returns log p(Y | theta) + log N(theta; 0, I) and gradient
     nS, nH, p = pS.size if pS else 0, pH.size, len(noise)
     I = np.eye(C)[c]
@@ -123,6 +125,7 @@ def node_stats(V, VN, JN, zN, z, kn, kss, n, q):
 
 @njit(**FM)
 def node_append(JN, zN, l, s, e, n, q, lam):
+    """Add one observation to the factors of every grid node."""
     for f in range(len(lam)):
         for g in range(l.shape[1]):
             r = np.sqrt(s[f, g] + lam[f])
@@ -139,6 +142,7 @@ def node_append(JN, zN, l, s, e, n, q, lam):
 
 
 class LatentMemory:
+    """Memory of one new context whose embedding theta is inferred on a grid (module docstring)."""
     def __init__(self, model, adapt=True, nodes=None, trial=0):
         self.model, self.prior, self.adapt, self.clock, self.n, self.n_seen = model, model.prior, adapt, float(trial), 0, 0
         g = np.linspace(-3, 3, nodes or (25 if model.dq == 1 else 9))
@@ -160,6 +164,7 @@ class LatentMemory:
     weights = property(lambda s: np.exp(s.logw))
 
     def theta_posterior(self):
+        """Posterior mean and covariance of the embedding theta."""
         w = self.weights
         m = w @ self.nodes
         return m, (self.nodes - m).T @ ((self.nodes - m) * w[:, None])
@@ -172,7 +177,8 @@ class LatentMemory:
         return (V,) + node_stats(V, self.VN, self.JN, self.zN, M.z, kn, kdiag(x, P.hS)[0] + kdiag(x, P.hH)[0], self.n, P.q)
 
     def predict(self, Xs, var=True):
-        Xs = np.ascontiguousarray(np.atleast_2d(np.asarray(Xs, float)))
+        """Mean and latent variance (m, p) of the function at inputs Xs (m, d), observation noise NOT included. var=False skips the variance (zeros)."""
+        Xs = as_inputs(Xs, self.prior.d)
         if not var:
             mu = fast_mean(Xs, *self.fast())
             return mu, np.zeros_like(mu)
@@ -189,8 +195,10 @@ class LatentMemory:
         return -0.5 * (LOG2PI + np.log(S) + (y - m) ** 2 / S).sum(1)
 
     def logpdf(self, xi, y):
-        _, _, s, m = self._nodes(np.asarray(xi, float).reshape(1, -1))
-        return float(np.logaddexp.reduce(self.logw + self._loglik(s, m, np.asarray(y, float))))
+        """log p(y | xi, data so far), noise included. Does not change the memory."""
+        x, y = as_point(xi, y, self.prior.d, self.prior.p)
+        _, _, s, m = self._nodes(x)
+        return float(np.logaddexp.reduce(self.logw + self._loglik(s, m, y)))
 
     def _append(self, x, y, V, l, s, m):
         if self.n == self.cap or self.shared: self._alloc(self.cap + 48 * (self.n == self.cap))
@@ -201,7 +209,8 @@ class LatentMemory:
         self.n = n + 1
 
     def update(self, xi, y):
-        x, y = np.asarray(xi, float).reshape(1, -1), np.asarray(y, float).reshape(-1)
+        """Learn one observation. Returns the predictive log density it had before it was learned."""
+        x, y = as_point(xi, y, self.prior.d, self.prior.p)
         V, l, s, m = self._nodes(x)
         lw = self.logw + self._loglik(s, m, y)
         lp = float(np.logaddexp.reduce(lw))
@@ -211,11 +220,13 @@ class LatentMemory:
         return lp
 
     def clone(self, head=None):
+        """Independent copy; learning in one does not affect the other. `head` selects the active context where a memory holds several."""
         c = copy.copy(self)
         self.shared = c.shared = True           # both copy on their next append
         return c
 
     def propagate(self, dn):
+        """Let dn trials pass without data (applies the retention of the prior, if any). Returns self."""
         self.clock += dn                        # no drift model for the latent GP
         return self
 
@@ -231,6 +242,7 @@ class LatentMemory:
         return self
 
     def fast(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean`: the posterior mean in a form that compiled controllers can call."""
         M, P, w, n = self.model, self.prior, self.weights, self.n
         aD, aDk, aN = np.zeros((len(M.X), P.p)), np.zeros((len(M.X), P.p)), np.zeros((n, P.p))
         for o, f in enumerate(P.q):
@@ -241,7 +253,9 @@ class LatentMemory:
         return pack_fast(X, np.vstack([aD, aN]), X, np.vstack([aDk, aN]), P.hS, P.hH)
 
     def fast_var(self):
+        """Flat arrays for :func:`gpcoin.models.gp.fast_mean_var`, or None if this memory has no flat variance form."""
         return None
 
     def state_dict(self):
+        """Everything learned, as plain arrays (the prior is not included)."""
         return dict(type="latent", X=self.X[:self.n].copy(), Y=self.Y[:self.n].copy(), logw=self.logw.copy(), nodes=self.nodes.copy())

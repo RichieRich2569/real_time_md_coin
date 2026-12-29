@@ -20,6 +20,7 @@ def episode(plant, theta, rule, seed, kind="step", T=160, planner_theta=None, **
 
 
 def table(name, ctxs, seeds=(0, 1, 2), kinds=("step", "sine", "mix"), **cfg):
+    """Print and return headroom (nominal against oracle cost) for the given contexts of one plant."""
     p = PLANTS[name]; rows = []
     for c in ctxs:
         N, O = ([episode(p, c, r, s, k, **cfg) for s in seeds for k in kinds] for r in ("nominal", "true"))
