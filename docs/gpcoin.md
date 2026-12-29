@@ -55,7 +55,8 @@ model.learn_trial([], [])               # a trial without data: only time passes
 | How probable was this trial? | return value of `model.learn_trial(X, Y)` (log evidence) |
 | Approximation and speed report | `model.diag()` |
 
-Save and restore a model between trials with `pickle`. A complete script is in `examples/gpcoin_quickstart.py`.
+Save and restore a model between trials with `pickle`. A short script is in `examples/gpcoin_quickstart.py`. The notebook
+`examples/gpcoin_examples.ipynb` covers every feature and the common paradigms (install with `.[gp,examples]`).
 
 ## Settings that matter
 

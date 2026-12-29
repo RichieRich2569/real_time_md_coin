@@ -17,7 +17,8 @@ states are both supported, along with a run-averaging ensemble wrapper. Only
 The same distribution contains `gpcoin`, in which every context stores a function
 (a Gaussian process) instead of a vector, with learned retention and drift. It
 needs `numba` as well: `pip install -e .[gp]`. See
-[`docs/gpcoin.md`](docs/gpcoin.md) and `examples/gpcoin_quickstart.py`.
+[`docs/gpcoin.md`](docs/gpcoin.md) and the notebook
+`examples/gpcoin_examples.ipynb`.
 
 ## Install
 

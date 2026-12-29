@@ -41,3 +41,14 @@ def test_example_runs():
     out = subprocess.run([sys.executable, str(ROOT.parent / "examples" / "gpcoin_quickstart.py")], check=True, capture_output=True, text=True,
                          env={**__import__("os").environ, "PYTHONPATH": str(ROOT.parent)}).stdout
     assert "savings" in out
+
+
+def test_notebook_runs():
+    """Every code cell of the example notebook, in order, headless and with few simulated subjects."""
+    import json, os
+    cells = json.loads((ROOT.parent / "examples" / "gpcoin_examples.ipynb").read_text(encoding="utf-8"))["cells"]
+    code = "\n\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "code")
+    env = {**os.environ, "PYTHONPATH": str(ROOT.parent), "GPCOIN_EXAMPLES_FAST": "1", "MPLBACKEND": "Agg", "PYTHONIOENCODING": "utf-8"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT.parent / "examples")
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert "same evidence for the next trial: True" in out.stdout
